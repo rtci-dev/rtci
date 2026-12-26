@@ -103,7 +103,9 @@ jobs:
         run: cargo build --verbose
       - name: Compile the workspace's tests (Windows)
         if: runner.os == 'Windows'
-        run: cargo test --workspace --no-run
+        run: |
+          cargo test --workspace --no-run
+          cargo check --package rtci-capture --features screen --all-targets
       - name: Disk left after the build (Windows)
         if: always() && runner.os == 'Windows'
         shell: pwsh
