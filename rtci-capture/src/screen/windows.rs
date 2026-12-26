@@ -678,9 +678,9 @@ pub fn start_window_capture(
     sink: FrameSink,
 ) -> Result<CaptureHandle, CaptureError> {
     let api = load_gdi_api()?;
-    let hwnd = window_id as usize as Hwnd;
-    // SAFETY: Validates that `hwnd` refers to a live window before spawning the capture thread.
-    if hwnd.is_null() || unsafe { (api.is_window)(hwnd) } == 0 {
+    let initial_hwnd = window_id as usize as Hwnd;
+    // SAFETY: Validates that `initial_hwnd` refers to a live window before spawning the capture thread.
+    if initial_hwnd.is_null() || unsafe { (api.is_window)(initial_hwnd) } == 0 {
         return Err(CaptureError::NoSuchWindow(window_id));
     }
 
@@ -694,6 +694,9 @@ pub fn start_window_capture(
     std::thread::Builder::new()
         .name("rtci-win-window-capture".into())
         .spawn(move || {
+            // Reconstruct `HWND` inside the worker thread so the closure captures `window_id: u64`
+            // (`Send`) rather than raw `*mut c_void`.
+            let hwnd = window_id as usize as Hwnd;
             let interval = Duration::from_micros(1_000_000 / u64::from(fps));
             let mut frame_idx = 0u64;
             let mut raw = Vec::new();
