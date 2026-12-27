@@ -8,8 +8,8 @@
 use std::net::{Ipv4Addr, Ipv6Addr};
 
 use crate::abi::{
-    CHANNEL_MAX, CHANNEL_MIN, ChannelActionV6, ClientToPeerVal, PeerActionV6, PeerToClientVal,
-    RateLimitState, TURN_FLAG_ZERO_UDP_CSUM,
+    BPF_MAX_REFILL_DT_NS, CHANNEL_MAX, CHANNEL_MIN, ChannelActionV6, ClientToPeerVal,
+    KernelRateLimit, PeerActionV6, PeerToClientVal, RateLimitState, TURN_FLAG_ZERO_UDP_CSUM,
 };
 
 const ETH_LEN: usize = 14;
@@ -22,6 +22,11 @@ const CD_LEN: usize = 4;
 
 /// Default minimum token-bucket burst size in bytes (one standard Ethernet MTU).
 const DEFAULT_MIN_BURST_BYTES: u64 = 1_500;
+/// Nanoseconds per second (`10^9`).
+const NS_PER_SEC_U64: u64 = 1_000_000_000;
+/// Nanoseconds per second times 8 bits per byte (`8 * 10^9`) as `u64` for BPF-identical
+/// 64-bit integer arithmetic.
+const BITS_PER_BYTE_NS_U64: u64 = 8_000_000_000;
 /// Nanoseconds per second (`10^9`) times 8 bits per byte (`8 * 10^9`), used for exact
 /// 128-bit integer conversion between bits/sec and bytes/nanosecond.
 const BITS_PER_BYTE_NS: u128 = 8_000_000_000;
@@ -727,6 +732,82 @@ impl RateLimiter {
             PolicerVerdict::Drop
         }
     }
+
+    /// Evaluates a packet of `pkt_bytes` at monotonic timestamp `now_ns` against a
+    /// [`KernelRateLimit`] token-bucket entry using the **exact** 64-bit overflow-free
+    /// integer arithmetic executed by `policer_check_and_consume` in `bpf/turn_offload.c`.
+    ///
+    /// Properties matching the Linux eBPF kernel datapath:
+    /// - Uses strictly 64-bit unsigned arithmetic (zero 128-bit `__udivti3` division).
+    /// - Clamps elapsed intervals `dt_ns` to [`BPF_MAX_REFILL_DT_NS`] (4 seconds).
+    /// - Preserves sub-byte fractional refill credit in `entry.rem_num` modulo `8_000_000_000`.
+    /// - Saturates `tokens_bytes` at the effective burst capacity and resets `rem_num = 0`.
+    /// - Overflow-free across the entire `[0, u64::MAX]` domain of `max_bps`, `burst_bytes`,
+    ///   `now_ns`, and `pkt_bytes`.
+    #[must_use]
+    pub fn check_and_consume_bpf(
+        entry: &mut KernelRateLimit,
+        now_ns: u64,
+        pkt_bytes: u64,
+    ) -> PolicerVerdict {
+        let max_bps = entry.max_bps;
+        if max_bps == 0 {
+            return PolicerVerdict::Allow;
+        }
+
+        let cap = if entry.burst_bytes == 0 {
+            Self::default_burst_bytes(max_bps)
+        } else {
+            entry.burst_bytes
+        };
+
+        if entry.last_ns == 0 {
+            entry.tokens_bytes = cap;
+            entry.rem_num = 0;
+            entry.last_ns = now_ns.max(1);
+        } else if now_ns > entry.last_ns {
+            let mut dt_ns = now_ns - entry.last_ns;
+            if dt_ns > BPF_MAX_REFILL_DT_NS {
+                dt_ns = BPF_MAX_REFILL_DT_NS;
+            }
+            entry.last_ns = now_ns;
+
+            let dt_sec = dt_ns / NS_PER_SEC_U64;
+            let dt_sub = dt_ns % NS_PER_SEC_U64;
+
+            let sec_bytes = dt_sec * (max_bps / 8);
+            let sec_rem = dt_sec * (max_bps % 8) * NS_PER_SEC_U64;
+
+            let sub_whole = dt_sub * (max_bps / BITS_PER_BYTE_NS_U64);
+            let sub_num = dt_sub * (max_bps % BITS_PER_BYTE_NS_U64);
+
+            let rem = if entry.rem_num >= BITS_PER_BYTE_NS_U64 {
+                0
+            } else {
+                entry.rem_num
+            };
+
+            let total_rem = rem + sub_num + sec_rem;
+            let rem_bytes = total_rem / BITS_PER_BYTE_NS_U64;
+            let new_rem = total_rem % BITS_PER_BYTE_NS_U64;
+
+            let added = sec_bytes + sub_whole + rem_bytes;
+            if added >= cap || entry.tokens_bytes >= cap - added {
+                entry.tokens_bytes = cap;
+                entry.rem_num = 0;
+            } else {
+                entry.tokens_bytes += added;
+                entry.rem_num = new_rem;
+            }
+        }
+
+        if entry.tokens_bytes >= pkt_bytes {
+            entry.tokens_bytes -= pkt_bytes;
+            PolicerVerdict::Allow
+        } else {
+            PolicerVerdict::Drop
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1231,5 +1312,193 @@ mod tests {
         bad_v6[ETH_LEN + 4..ETH_LEN + 6].copy_from_slice(&u16::MAX.to_be_bytes());
         assert!(rewrite_client_to_peer_v6(&bad_v6, &c2p_v6, smac, dmac).is_none());
         assert!(rewrite_peer_to_client_v6(&bad_v6, &p2c_v6, smac, dmac).is_none());
+    }
+
+    #[test]
+    fn bpf_token_bucket_policer_edges_and_exact_128bit_equivalence() {
+        // 1. max_bps == 0 is unlimited and never touches tokens.
+        let mut unlimited = KernelRateLimit::new(0, 0);
+        for i in 0..10 {
+            assert_eq!(
+                RateLimiter::check_and_consume_bpf(&mut unlimited, 1_000 + i, 9_000),
+                PolicerVerdict::Allow
+            );
+        }
+
+        // 2. dt_ns == 0 and backwards clock never refill or underflow.
+        let t0 = 50_000_000_000u64;
+        let mut entry = KernelRateLimit::new(8_000_000, 2_000); // 1 MB/s, 2000 B burst
+        assert_eq!(
+            RateLimiter::check_and_consume_bpf(&mut entry, t0, 1_500),
+            PolicerVerdict::Allow
+        );
+        assert_eq!(entry.tokens_bytes, 500);
+        // Same timestamp (dt_ns == 0): 1000 B packet must drop.
+        assert_eq!(
+            RateLimiter::check_and_consume_bpf(&mut entry, t0, 1_000),
+            PolicerVerdict::Drop
+        );
+        assert_eq!(entry.tokens_bytes, 500);
+        // Backwards timestamp (now_ns < last_ns): no refill, no underflow.
+        assert_eq!(
+            RateLimiter::check_and_consume_bpf(&mut entry, t0 - 1_000_000, 600),
+            PolicerVerdict::Drop
+        );
+        assert_eq!(entry.tokens_bytes, 500);
+
+        // 3. dt_ns > 4s clamp: 1 B/s (8 bps) with huge burst (1000 B), advance by 100 seconds ->
+        //    only 4 seconds (= 4 bytes) are refilled due to BPF_MAX_REFILL_DT_NS clamp.
+        let mut clamped = KernelRateLimit::new(8, 1_000);
+        assert_eq!(
+            RateLimiter::check_and_consume_bpf(&mut clamped, t0, 1_000),
+            PolicerVerdict::Allow
+        );
+        assert_eq!(clamped.tokens_bytes, 0);
+        assert_eq!(
+            RateLimiter::check_and_consume_bpf(&mut clamped, t0 + 100_000_000_000, 4),
+            PolicerVerdict::Allow
+        );
+        assert_eq!(clamped.tokens_bytes, 0);
+        assert_eq!(
+            RateLimiter::check_and_consume_bpf(&mut clamped, t0 + 100_000_000_000, 1),
+            PolicerVerdict::Drop
+        );
+
+        // 4. Burst saturation resets rem_num to 0.
+        let mut sat = KernelRateLimit::new(8_000_000, 3_000);
+        assert_eq!(
+            RateLimiter::check_and_consume_bpf(&mut sat, t0, 2_500),
+            PolicerVerdict::Allow
+        );
+        sat.rem_num = 7_999_999_999;
+        // 10 ms at 1 MB/s = 10_000 B >> 3_000 B burst -> saturates at 3_000 and clears rem_num.
+        assert_eq!(
+            RateLimiter::check_and_consume_bpf(&mut sat, t0 + 10_000_000, 1_000),
+            PolicerVerdict::Allow
+        );
+        assert_eq!(sat.tokens_bytes, 2_000);
+        assert_eq!(sat.rem_num, 0);
+
+        // 5. Sub-second fractional byte accumulation via rem_num (even at 1 bit/sec!).
+        //    At 1 bps, 1 byte requires 8 seconds. Polling every 2 seconds (within 4s clamp):
+        //    0 -> 2s (2e9/8e9) -> 4s (4e9/8e9) -> 6s (6e9/8e9) -> 8s (1 byte!).
+        let mut one_bps = KernelRateLimit::new(1, 10);
+        assert_eq!(
+            RateLimiter::check_and_consume_bpf(&mut one_bps, t0, 10),
+            PolicerVerdict::Allow
+        );
+        assert_eq!(one_bps.tokens_bytes, 0);
+        for step in 1..=3u64 {
+            assert_eq!(
+                RateLimiter::check_and_consume_bpf(&mut one_bps, t0 + step * 2_000_000_000, 1),
+                PolicerVerdict::Drop
+            );
+        }
+        assert_eq!(
+            RateLimiter::check_and_consume_bpf(&mut one_bps, t0 + 8_000_000_000, 1),
+            PolicerVerdict::Allow
+        );
+        assert_eq!(one_bps.rem_num, 0);
+
+        // 6. Default burst derivation when burst_bytes == 0.
+        let mut def_burst = KernelRateLimit::new(80_000_000, 0); // 100 ms = 1_000_000 B
+        assert_eq!(
+            RateLimiter::check_and_consume_bpf(&mut def_burst, t0, 1_000_000),
+            PolicerVerdict::Allow
+        );
+        assert_eq!(
+            RateLimiter::check_and_consume_bpf(&mut def_burst, t0, 1),
+            PolicerVerdict::Drop
+        );
+
+        // 7. Extreme u64::MAX values + corrupted rem_num never overflow or panic.
+        let mut extreme = KernelRateLimit {
+            _lock: 0,
+            _pad: 0,
+            max_bps: u64::MAX,
+            burst_bytes: u64::MAX,
+            tokens_bytes: 0,
+            rem_num: u64::MAX,
+            last_ns: 1,
+        };
+        assert_eq!(
+            RateLimiter::check_and_consume_bpf(&mut extreme, u64::MAX, 1_500),
+            PolicerVerdict::Allow
+        );
+        // Zero-timestamp initialization anchors last_ns = 1.
+        let mut zero_t = KernelRateLimit::new(8_000_000, 1_000);
+        assert_eq!(
+            RateLimiter::check_and_consume_bpf(&mut zero_t, 0, 1_000),
+            PolicerVerdict::Allow
+        );
+        assert_eq!(zero_t.last_ns, 1);
+        assert_eq!(
+            RateLimiter::check_and_consume_bpf(&mut zero_t, 0, 1),
+            PolicerVerdict::Drop
+        );
+
+        // 8. Exhaustive cross-check of 64-bit BPF refill math vs 128-bit exact math across
+        //    boundary + pseudo-random (max_bps, dt_ns, rem_num) triples.
+        let mut seed = 0xD1B5_4A32_D192_ED03u64;
+        let mut next = || {
+            seed = seed.wrapping_add(0x9E37_79B9_7F4A_7C15);
+            let mut z = seed;
+            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+            z ^ (z >> 31)
+        };
+        let edge_bps = [
+            1u64,
+            7,
+            8,
+            9,
+            8_000,
+            8_000_000,
+            7_999_999_999,
+            8_000_000_000,
+            8_000_000_001,
+            100_000_000_000,
+            u64::MAX - 1,
+            u64::MAX,
+        ];
+        for i in 0..2_000usize {
+            let max_bps = if i < edge_bps.len() {
+                edge_bps[i]
+            } else {
+                next().max(1)
+            };
+            let dt_ns = match i % 5 {
+                0 => 0,
+                1 => 1,
+                2 => NS_PER_SEC_U64 - 1,
+                3 => BPF_MAX_REFILL_DT_NS,
+                _ => next() % (BPF_MAX_REFILL_DT_NS + 500_000_000),
+            };
+            let init_rem = next() % BITS_PER_BYTE_NS_U64;
+            let cap = u64::MAX; // prevent saturation so we compare raw added + rem_num
+            let mut k = KernelRateLimit {
+                _lock: 0,
+                _pad: 0,
+                max_bps,
+                burst_bytes: cap,
+                tokens_bytes: 0,
+                rem_num: init_rem,
+                last_ns: 100,
+            };
+            let _ = RateLimiter::check_and_consume_bpf(&mut k, 100u64.saturating_add(dt_ns), 0);
+
+            let dt_clamped = dt_ns.min(BPF_MAX_REFILL_DT_NS);
+            let total_num = u128::from(init_rem) + u128::from(dt_clamped) * u128::from(max_bps);
+            let expected_added = (total_num / BITS_PER_BYTE_NS) as u64;
+            let expected_rem = (total_num % BITS_PER_BYTE_NS) as u64;
+            assert_eq!(
+                k.tokens_bytes, expected_added,
+                "added mismatch for max_bps={max_bps}, dt_ns={dt_ns}, rem={init_rem}"
+            );
+            assert_eq!(
+                k.rem_num, expected_rem,
+                "rem mismatch for max_bps={max_bps}, dt_ns={dt_ns}, rem={init_rem}"
+            );
+        }
     }
 }

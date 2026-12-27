@@ -1,24 +1,32 @@
 //! Linux eBPF loader and map controller backed by `aya`.
 
 use std::collections::HashMap as StdHashMap;
-use std::net::{SocketAddr, SocketAddrV4};
+use std::net::{SocketAddr, SocketAddrV4, SocketAddrV6};
 use std::path::PathBuf;
 use std::sync::Mutex;
 
-use aya::maps::{HashMap as BpfHashMap, MapData, MapError, PerCpuArray};
+use aya::maps::{HashMap as BpfHashMap, MapData, MapError, PerCpuArray, PerCpuHashMap};
 use aya::programs::{SchedClassifier, TcAttachType, Xdp, XdpMode, tc};
 use aya::{Ebpf, EbpfLoader, Pod};
 use log::{debug, info, warn};
 
 use crate::abi::{
-    ClientToPeerKey, ClientToPeerVal, OffloadStats, PeerToClientKey, PeerToClientVal,
-    TURN_OFFLOAD_MAX_ENTRIES,
+    ChannelKeyV6, ClientToPeerKey, ClientToPeerVal, KernelRateLimit, OffloadStats, PeerKeyV6,
+    PeerToClientKey, PeerToClientVal, PolicerStats, RouteKey, RouteStats, TURN_OFFLOAD_MAX_ENTRIES,
 };
-use crate::{ChannelOffloadRoute, OffloadConfig, OffloadEngine, OffloadError};
+use crate::{
+    ChannelOffloadRoute, ChannelOffloadRouteV6, OffloadConfig, OffloadEngine, OffloadError,
+    OffloadRule,
+};
 
 const MAP_CLIENT_TO_PEER: &str = "CLIENT_TO_PEER";
 const MAP_PEER_TO_CLIENT: &str = "PEER_TO_CLIENT";
+const MAP_CLIENT_TO_PEER_V6: &str = "CLIENT_TO_PEER_V6";
+const MAP_PEER_TO_CLIENT_V6: &str = "PEER_TO_CLIENT_V6";
 const MAP_OFFLOAD_STATS: &str = "OFFLOAD_STATS";
+const MAP_ROUTE_STATS: &str = "ROUTE_STATS";
+const MAP_RATE_LIMITS: &str = "RATE_LIMITS";
+const MAP_POLICER_STATS: &str = "POLICER_STATS";
 const PROG_XDP: &str = "turn_xdp";
 const PROG_TC: &str = "turn_tc";
 
@@ -63,10 +71,18 @@ pub fn monotonic_now_ns() -> u64 {
 
 #[derive(Debug, Clone, Copy)]
 struct InstalledRoute {
+    route: ChannelOffloadRoute,
     c2p_key: ClientToPeerKey,
     c2p_val: ClientToPeerVal,
     p2c_key: PeerToClientKey,
     p2c_val: PeerToClientVal,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct InstalledRouteV6 {
+    route: ChannelOffloadRouteV6,
+    c2p_key: ChannelKeyV6,
+    p2c_key: PeerKeyV6,
 }
 
 struct LinuxInner {
@@ -74,15 +90,91 @@ struct LinuxInner {
     _ebpf: Ebpf,
     c2p: BpfHashMap<MapData, ClientToPeerKey, ClientToPeerVal>,
     p2c: BpfHashMap<MapData, PeerToClientKey, PeerToClientVal>,
+    c2p_v6: Option<BpfHashMap<MapData, [u8; 40], [u8; 88]>>,
+    p2c_v6: Option<BpfHashMap<MapData, [u8; 36], [u8; 88]>>,
     stats: PerCpuArray<MapData, OffloadStats>,
+    route_stats: Option<PerCpuHashMap<MapData, [u8; 40], [u64; 6]>>,
+    rate_limits_map: Option<BpfHashMap<MapData, [u8; 40], [u64; 6]>>,
+    policer_stats: Option<PerCpuArray<MapData, [u64; 2]>>,
     routes: StdHashMap<(SocketAddrV4, SocketAddrV4, u16), InstalledRoute>,
+    routes_v6: StdHashMap<(SocketAddrV6, SocketAddrV6, u16), InstalledRouteV6>,
     rate_limits: StdHashMap<(SocketAddr, SocketAddr, u16), (u64, u64)>,
+}
+
+impl LinuxInner {
+    fn read_route_stats_raw(&self, rkey: &RouteKey) -> Result<Option<RouteStats>, OffloadError> {
+        let Some(ref map) = self.route_stats else {
+            return Ok(None);
+        };
+        let raw_key = rkey.to_raw_bytes();
+        match map.get(&raw_key, 0) {
+            Ok(per_cpu) => {
+                let mut total = RouteStats::default();
+                for cpu_words in per_cpu.iter() {
+                    total.saturating_add_assign(&RouteStats::from_raw_words(*cpu_words));
+                }
+                Ok(Some(total))
+            }
+            Err(MapError::KeyNotFound) => Ok(None),
+            Err(e) => Err(OffloadError::MapOpFailed {
+                map: MAP_ROUTE_STATS,
+                detail: e.to_string(),
+            }),
+        }
+    }
+
+    fn delete_route_stats_raw(&mut self, rkey: &RouteKey) -> Result<(), OffloadError> {
+        let Some(ref mut map) = self.route_stats else {
+            return Ok(());
+        };
+        let raw_key = rkey.to_raw_bytes();
+        match map.remove(&raw_key) {
+            Ok(()) | Err(MapError::KeyNotFound) => Ok(()),
+            Err(e) => Err(OffloadError::MapOpFailed {
+                map: MAP_ROUTE_STATS,
+                detail: e.to_string(),
+            }),
+        }
+    }
+
+    fn write_rate_limit_raw(
+        &mut self,
+        rkey: &RouteKey,
+        max_bps: u64,
+        burst_bytes: u64,
+    ) -> Result<(), OffloadError> {
+        let Some(ref mut map) = self.rate_limits_map else {
+            return Ok(());
+        };
+        let raw_key = rkey.to_raw_bytes();
+        if max_bps == 0 {
+            match map.remove(&raw_key) {
+                Ok(()) | Err(MapError::KeyNotFound) => Ok(()),
+                Err(e) => Err(OffloadError::MapOpFailed {
+                    map: MAP_RATE_LIMITS,
+                    detail: e.to_string(),
+                }),
+            }
+        } else {
+            let entry = KernelRateLimit::new(max_bps, burst_bytes);
+            map.insert(raw_key, entry.to_raw_words(), 0)
+                .map_err(|e| OffloadError::MapOpFailed {
+                    map: MAP_RATE_LIMITS,
+                    detail: e.to_string(),
+                })
+        }
+    }
+
+    fn delete_rate_limit_raw(&mut self, rkey: &RouteKey) -> Result<(), OffloadError> {
+        self.write_rate_limit_raw(rkey, 0, 0)
+    }
 }
 
 /// Active Linux eBPF TURN ChannelData offload controller.
 pub struct LinuxOffload {
     engine: OffloadEngine,
     interfaces: Vec<String>,
+    in_kernel_policing: bool,
     inner: Mutex<LinuxInner>,
 }
 
@@ -91,8 +183,35 @@ impl std::fmt::Debug for LinuxOffload {
         f.debug_struct("LinuxOffload")
             .field("engine", &self.engine)
             .field("interfaces", &self.interfaces)
+            .field("in_kernel_policing", &self.in_kernel_policing)
             .field("route_count", &self.route_count())
             .finish()
+    }
+}
+
+fn route_key_from_addrs(
+    client: SocketAddr,
+    server: SocketAddr,
+    channel: u16,
+) -> Result<RouteKey, OffloadError> {
+    match (client, server) {
+        (SocketAddr::V4(c), SocketAddr::V4(s)) => Ok(RouteKey::from_v4(
+            *c.ip(),
+            *s.ip(),
+            c.port(),
+            s.port(),
+            channel,
+        )),
+        (SocketAddr::V6(c), SocketAddr::V6(s)) => Ok(RouteKey::from_v6(
+            *c.ip(),
+            *s.ip(),
+            c.port(),
+            s.port(),
+            channel,
+        )),
+        _ => Err(OffloadError::InvalidRoute {
+            reason: "client and server addresses must share the same IP address family",
+        }),
     }
 }
 
@@ -139,6 +258,10 @@ fn load_ebpf(elf_bytes: &[u8], max_entries: u32) -> Result<Ebpf, OffloadError> {
     EbpfLoader::new()
         .map_max_entries(MAP_CLIENT_TO_PEER, entries)
         .map_max_entries(MAP_PEER_TO_CLIENT, entries)
+        .map_max_entries(MAP_CLIENT_TO_PEER_V6, entries)
+        .map_max_entries(MAP_PEER_TO_CLIENT_V6, entries)
+        .map_max_entries(MAP_ROUTE_STATS, entries)
+        .map_max_entries(MAP_RATE_LIMITS, entries)
         .load(elf_bytes)
         .map_err(|e| OffloadError::LoadFailed {
             detail: e.to_string(),
@@ -212,7 +335,7 @@ fn attach_tc(
     Ok(ebpf)
 }
 
-fn build_inner(mut ebpf: Ebpf) -> Result<LinuxInner, OffloadError> {
+fn build_inner(mut ebpf: Ebpf) -> Result<(LinuxInner, bool), OffloadError> {
     let c2p_map = ebpf
         .take_map(MAP_CLIENT_TO_PEER)
         .ok_or(OffloadError::MapNotFound {
@@ -246,14 +369,83 @@ fn build_inner(mut ebpf: Ebpf) -> Result<LinuxInner, OffloadError> {
             detail: e.to_string(),
         })?;
 
-    Ok(LinuxInner {
-        _ebpf: ebpf,
-        c2p,
-        p2c,
-        stats,
-        routes: StdHashMap::new(),
-        rate_limits: StdHashMap::new(),
-    })
+    let c2p_v6 = match ebpf.take_map(MAP_CLIENT_TO_PEER_V6) {
+        Some(m) => Some(
+            BpfHashMap::<MapData, [u8; 40], [u8; 88]>::try_from(m).map_err(|e| {
+                OffloadError::MapOpFailed {
+                    map: MAP_CLIENT_TO_PEER_V6,
+                    detail: e.to_string(),
+                }
+            })?,
+        ),
+        None => None,
+    };
+
+    let p2c_v6 = match ebpf.take_map(MAP_PEER_TO_CLIENT_V6) {
+        Some(m) => Some(
+            BpfHashMap::<MapData, [u8; 36], [u8; 88]>::try_from(m).map_err(|e| {
+                OffloadError::MapOpFailed {
+                    map: MAP_PEER_TO_CLIENT_V6,
+                    detail: e.to_string(),
+                }
+            })?,
+        ),
+        None => None,
+    };
+
+    let route_stats = match ebpf.take_map(MAP_ROUTE_STATS) {
+        Some(m) => Some(
+            PerCpuHashMap::<MapData, [u8; 40], [u64; 6]>::try_from(m).map_err(|e| {
+                OffloadError::MapOpFailed {
+                    map: MAP_ROUTE_STATS,
+                    detail: e.to_string(),
+                }
+            })?,
+        ),
+        None => None,
+    };
+
+    let rate_limits_map = match ebpf.take_map(MAP_RATE_LIMITS) {
+        Some(m) => Some(
+            BpfHashMap::<MapData, [u8; 40], [u64; 6]>::try_from(m).map_err(|e| {
+                OffloadError::MapOpFailed {
+                    map: MAP_RATE_LIMITS,
+                    detail: e.to_string(),
+                }
+            })?,
+        ),
+        None => None,
+    };
+
+    let policer_stats = match ebpf.take_map(MAP_POLICER_STATS) {
+        Some(m) => Some(PerCpuArray::<MapData, [u64; 2]>::try_from(m).map_err(|e| {
+            OffloadError::MapOpFailed {
+                map: MAP_POLICER_STATS,
+                detail: e.to_string(),
+            }
+        })?),
+        None => None,
+    };
+
+    let in_kernel_policing = route_stats.is_some() && rate_limits_map.is_some();
+
+    Ok((
+        LinuxInner {
+            _ebpf: ebpf,
+            c2p,
+            p2c,
+            c2p_v6,
+            p2c_v6,
+            stats,
+            route_stats,
+            rate_limits_map,
+            policer_stats,
+            routes: StdHashMap::new(),
+            routes_v6: StdHashMap::new(),
+            rate_limits: StdHashMap::new(),
+        },
+        in_kernel_policing,
+    ))
 }
 
 impl LinuxOffload {
@@ -312,9 +504,9 @@ impl LinuxOffload {
             },
         };
 
-        let inner = build_inner(ebpf)?;
+        let (inner, in_kernel_policing) = build_inner(ebpf)?;
         info!(
-            "attached TURN eBPF offload ({active_engine}) from {} on interfaces [{}]",
+            "attached TURN eBPF offload ({active_engine}, in_kernel_policing={in_kernel_policing}) from {} on interfaces [{}]",
             elf_path.display(),
             cfg.interfaces.join(", ")
         );
@@ -322,6 +514,7 @@ impl LinuxOffload {
         Ok(Self {
             engine: active_engine,
             interfaces: cfg.interfaces,
+            in_kernel_policing,
             inner: Mutex::new(inner),
         })
     }
@@ -334,8 +527,15 @@ impl LinuxOffload {
         &self.interfaces
     }
 
+    pub const fn supports_in_kernel_policing(&self) -> bool {
+        self.in_kernel_policing
+    }
+
     pub fn route_count(&self) -> usize {
-        self.inner.lock().map(|g| g.routes.len()).unwrap_or(0)
+        self.inner
+            .lock()
+            .map(|g| g.routes.len() + g.routes_v6.len())
+            .unwrap_or(0)
     }
 
     pub fn upsert_channel_route(&self, route: ChannelOffloadRoute) -> Result<(), OffloadError> {
@@ -361,6 +561,7 @@ impl LinuxOffload {
         if let Some(prev) = inner.routes.insert(
             idx_key,
             InstalledRoute {
+                route,
                 c2p_key,
                 c2p_val,
                 p2c_key,
@@ -369,6 +570,44 @@ impl LinuxOffload {
         ) && prev.p2c_key != p2c_key
         {
             let _ = inner.p2c.remove(&prev.p2c_key);
+        }
+        Ok(())
+    }
+
+    pub fn upsert_channel_route_v6(
+        &self,
+        route: ChannelOffloadRouteV6,
+    ) -> Result<(), OffloadError> {
+        let (c2p_key, c2p_val, p2c_key, p2c_val) = route.to_abi()?;
+        let mut inner = self.inner.lock().map_err(|_| OffloadError::LockPoisoned)?;
+
+        if let Some(ref mut map) = inner.c2p_v6 {
+            map.insert(c2p_key.to_raw_bytes(), c2p_val.to_raw_bytes(), 0)
+                .map_err(|e| OffloadError::MapOpFailed {
+                    map: MAP_CLIENT_TO_PEER_V6,
+                    detail: e.to_string(),
+                })?;
+        }
+        if let Some(ref mut map) = inner.p2c_v6 {
+            map.insert(p2c_key.to_raw_bytes(), p2c_val.to_raw_bytes(), 0)
+                .map_err(|e| OffloadError::MapOpFailed {
+                    map: MAP_PEER_TO_CLIENT_V6,
+                    detail: e.to_string(),
+                })?;
+        }
+
+        let idx_key = (route.client, route.server, route.channel);
+        if let Some(prev) = inner.routes_v6.insert(
+            idx_key,
+            InstalledRouteV6 {
+                route,
+                c2p_key,
+                p2c_key,
+            },
+        ) && prev.p2c_key != p2c_key
+            && let Some(ref mut map) = inner.p2c_v6
+        {
+            let _ = map.remove(&prev.p2c_key.to_raw_bytes());
         }
         Ok(())
     }
@@ -407,6 +646,12 @@ impl LinuxOffload {
                 }
             }
         }
+        let rkey = RouteKey::from_c2p_v4(&c2p_key);
+        inner.delete_rate_limit_raw(&rkey)?;
+        inner.delete_route_stats_raw(&rkey)?;
+        inner
+            .rate_limits
+            .remove(&(SocketAddr::V4(client), SocketAddr::V4(server), channel));
         Ok(())
     }
 
@@ -443,6 +688,12 @@ impl LinuxOffload {
                         });
                     }
                 }
+                let rkey = RouteKey::from_c2p_v4(&installed.c2p_key);
+                inner.delete_rate_limit_raw(&rkey)?;
+                inner.delete_route_stats_raw(&rkey)?;
+                inner
+                    .rate_limits
+                    .remove(&(SocketAddr::V4(key.0), SocketAddr::V4(key.1), key.2));
                 removed += 1;
             }
         }
@@ -467,6 +718,7 @@ impl LinuxOffload {
             let Some(mut installed) = inner.routes.get(&key).copied() else {
                 continue;
             };
+            installed.route.expiry_ns = expiry_ns;
             installed.c2p_val.expiry_ns = expiry_ns;
             installed.p2c_val.expiry_ns = expiry_ns;
             inner
@@ -505,6 +757,177 @@ impl LinuxOffload {
         Ok(total)
     }
 
+    pub fn policer_stats(&self) -> Result<PolicerStats, OffloadError> {
+        let inner = self.inner.lock().map_err(|_| OffloadError::LockPoisoned)?;
+        let Some(ref map) = inner.policer_stats else {
+            return Ok(PolicerStats::default());
+        };
+        let per_cpu = map.get(&0, 0).map_err(|e| OffloadError::MapOpFailed {
+            map: MAP_POLICER_STATS,
+            detail: e.to_string(),
+        })?;
+        let mut total = PolicerStats::default();
+        for cpu_words in per_cpu.iter() {
+            total.saturating_add_assign(&PolicerStats::from_raw_words(*cpu_words));
+        }
+        Ok(total)
+    }
+
+    pub fn route_stats(&self, rule: &OffloadRule) -> Result<Option<RouteStats>, OffloadError> {
+        let rkey = rule.route_key()?;
+        let inner = self.inner.lock().map_err(|_| OffloadError::LockPoisoned)?;
+        let installed = match (rule.client, rule.server) {
+            (SocketAddr::V4(c), SocketAddr::V4(s)) => {
+                inner.routes.contains_key(&(c, s, rule.channel))
+            }
+            (SocketAddr::V6(c), SocketAddr::V6(s)) => {
+                inner.routes_v6.contains_key(&(c, s, rule.channel))
+            }
+            _ => false,
+        };
+        match inner.read_route_stats_raw(&rkey)? {
+            Some(stats) => Ok(Some(stats)),
+            None if installed => Ok(Some(RouteStats::default())),
+            None => Ok(None),
+        }
+    }
+
+    pub fn all_route_stats(&self) -> Result<Vec<(OffloadRule, RouteStats)>, OffloadError> {
+        let inner = self.inner.lock().map_err(|_| OffloadError::LockPoisoned)?;
+        let mut out = Vec::with_capacity(inner.routes.len() + inner.routes_v6.len());
+
+        for installed in inner.routes.values() {
+            let mut rule = OffloadRule::from(installed.route);
+            if let Some(&(max_bps, burst_bytes)) =
+                inner
+                    .rate_limits
+                    .get(&(rule.client, rule.server, rule.channel))
+            {
+                rule.max_bps = max_bps;
+                rule.burst_bytes = burst_bytes;
+            }
+            let rkey = RouteKey::from_c2p_v4(&installed.c2p_key);
+            let stats = inner.read_route_stats_raw(&rkey)?.unwrap_or_default();
+            out.push((rule, stats));
+        }
+
+        for installed in inner.routes_v6.values() {
+            let mut rule = OffloadRule::from(installed.route);
+            if let Some(&(max_bps, burst_bytes)) =
+                inner
+                    .rate_limits
+                    .get(&(rule.client, rule.server, rule.channel))
+            {
+                rule.max_bps = max_bps;
+                rule.burst_bytes = burst_bytes;
+            }
+            let rkey = RouteKey::from_c2p_v6(&installed.c2p_key);
+            let stats = inner.read_route_stats_raw(&rkey)?.unwrap_or_default();
+            out.push((rule, stats));
+        }
+
+        Ok(out)
+    }
+
+    pub fn remove_rule_with_stats(
+        &self,
+        rule: &OffloadRule,
+    ) -> Result<Option<RouteStats>, OffloadError> {
+        let rkey = rule.route_key()?;
+        let mut inner = self.inner.lock().map_err(|_| OffloadError::LockPoisoned)?;
+
+        let was_installed = match (rule.client, rule.server) {
+            (SocketAddr::V4(client), SocketAddr::V4(server)) => {
+                let c2p_key = ClientToPeerKey::new(
+                    *client.ip(),
+                    *server.ip(),
+                    client.port(),
+                    server.port(),
+                    rule.channel,
+                );
+                match inner.c2p.remove(&c2p_key) {
+                    Ok(()) | Err(MapError::KeyNotFound) => {}
+                    Err(e) => {
+                        return Err(OffloadError::MapOpFailed {
+                            map: MAP_CLIENT_TO_PEER,
+                            detail: e.to_string(),
+                        });
+                    }
+                }
+                if let Some(prev) = inner.routes.remove(&(client, server, rule.channel)) {
+                    match inner.p2c.remove(&prev.p2c_key) {
+                        Ok(()) | Err(MapError::KeyNotFound) => {}
+                        Err(e) => {
+                            return Err(OffloadError::MapOpFailed {
+                                map: MAP_PEER_TO_CLIENT,
+                                detail: e.to_string(),
+                            });
+                        }
+                    }
+                    true
+                } else {
+                    false
+                }
+            }
+            (SocketAddr::V6(client), SocketAddr::V6(server)) => {
+                let c2p_key = ChannelKeyV6::new(
+                    *client.ip(),
+                    *server.ip(),
+                    client.port(),
+                    server.port(),
+                    rule.channel,
+                );
+                if let Some(ref mut map) = inner.c2p_v6 {
+                    match map.remove(&c2p_key.to_raw_bytes()) {
+                        Ok(()) | Err(MapError::KeyNotFound) => {}
+                        Err(e) => {
+                            return Err(OffloadError::MapOpFailed {
+                                map: MAP_CLIENT_TO_PEER_V6,
+                                detail: e.to_string(),
+                            });
+                        }
+                    }
+                }
+                if let Some(prev) = inner.routes_v6.remove(&(client, server, rule.channel)) {
+                    if let Some(ref mut map) = inner.p2c_v6 {
+                        match map.remove(&prev.p2c_key.to_raw_bytes()) {
+                            Ok(()) | Err(MapError::KeyNotFound) => {}
+                            Err(e) => {
+                                return Err(OffloadError::MapOpFailed {
+                                    map: MAP_PEER_TO_CLIENT_V6,
+                                    detail: e.to_string(),
+                                });
+                            }
+                        }
+                    }
+                    true
+                } else {
+                    false
+                }
+            }
+            _ => {
+                return Err(OffloadError::InvalidRoute {
+                    reason: "offload rule addresses must share the same IP address family",
+                });
+            }
+        };
+
+        // Read final per-CPU counters after removing the match maps so zero tail bytes are lost.
+        let final_stats = match inner.read_route_stats_raw(&rkey)? {
+            Some(stats) => Some(stats),
+            None if was_installed => Some(RouteStats::default()),
+            None => None,
+        };
+
+        inner.delete_rate_limit_raw(&rkey)?;
+        inner.delete_route_stats_raw(&rkey)?;
+        inner
+            .rate_limits
+            .remove(&(rule.client, rule.server, rule.channel));
+
+        Ok(final_stats)
+    }
+
     pub fn set_rate_limit(
         &self,
         client: SocketAddr,
@@ -513,7 +936,9 @@ impl LinuxOffload {
         max_bps: u64,
         burst_bytes: u64,
     ) -> Result<(), OffloadError> {
+        let rkey = route_key_from_addrs(client, server, channel)?;
         let mut inner = self.inner.lock().map_err(|_| OffloadError::LockPoisoned)?;
+        inner.write_rate_limit_raw(&rkey, max_bps, burst_bytes)?;
         let key = (client, server, channel);
         if max_bps == 0 {
             inner.rate_limits.remove(&key);

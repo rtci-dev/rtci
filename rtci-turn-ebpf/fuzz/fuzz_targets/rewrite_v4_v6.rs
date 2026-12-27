@@ -6,8 +6,8 @@
 
 use libfuzzer_sys::fuzz_target;
 use rtci_turn_ebpf::abi::{
-    ChannelActionV6, ClientToPeerVal, PeerActionV6, PeerToClientVal, RateLimitState,
-    TURN_FLAG_ZERO_UDP_CSUM,
+    ChannelActionV6, ClientToPeerVal, KernelRateLimit, PeerActionV6, PeerToClientVal,
+    RateLimitState, TURN_FLAG_ZERO_UDP_CSUM,
 };
 use rtci_turn_ebpf::rewrite::{
     PolicerVerdict, RateLimiter, rewrite_client_to_peer, rewrite_client_to_peer_v6,
@@ -106,6 +106,7 @@ fuzz_target!(|data: &[u8]| {
         burst_bytes
     };
     let mut state = RateLimitState::default();
+    let mut bpf_entry = KernelRateLimit::new(max_bps, burst_bytes);
     let mut prev_dropped_pkts = 0u64;
     let mut prev_dropped_bytes = 0u64;
     for chunk in data[16..].chunks_exact(16).take(64) {
@@ -113,10 +114,14 @@ fuzz_target!(|data: &[u8]| {
         let pkt_bytes = u64::from_le_bytes(chunk[8..16].try_into().unwrap());
         let verdict =
             RateLimiter::check_and_consume(&mut state, now_ns, pkt_bytes, max_bps, burst_bytes);
+        let bpf_verdict = RateLimiter::check_and_consume_bpf(&mut bpf_entry, now_ns, pkt_bytes);
         if max_bps == 0 {
             assert_eq!(verdict, PolicerVerdict::Allow);
+            assert_eq!(bpf_verdict, PolicerVerdict::Allow);
         } else {
             assert!(state.tokens_bytes <= expected_cap);
+            assert!(bpf_entry.tokens_bytes <= expected_cap);
+            assert!(bpf_entry.rem_num < 8_000_000_000);
         }
         assert!(state.dropped_packets >= prev_dropped_pkts);
         assert!(state.dropped_bytes >= prev_dropped_bytes);
