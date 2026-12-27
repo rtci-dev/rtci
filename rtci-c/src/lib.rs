@@ -1,9 +1,66 @@
-//! C11 and C++ FFI bindings for the [`rtci`] sans-I/O WebRTC engine.
+//! C11 and C++17 FFI bindings for the [`rtci`] sans-I/O WebRTC engine.
 //!
-//! This crate exposes a thin, panic-safe, opaque-handle C API (`rtci.h`) over
-//! [`rtci::peer_connection::RTCPeerConnection`]. In keeping with `rtci`'s sans-I/O
-//! architecture, `rtci-c` performs no socket I/O and spawns no background threads: the
-//! caller owns the event loop, UDP sockets, and monotonic clock (`now_us`).
+//! This crate exposes a thin, panic-safe, opaque-handle C API (`include/rtci.h`, versioned by
+//! [`RTCI_ABI_VERSION`]) over [`rtci::peer_connection::RTCPeerConnection`]. It builds as a
+//! `cdylib`, `staticlib`, and `rlib`, accompanied by a CMake package exporting `rtci::rtci`
+//! and a `pkg-config` manifest.
+//!
+//! # Architecture & Design
+//!
+//! - **Pure sans-I/O:** `rtci-c` opens no sockets, spawns no background threads, and reads no
+//!   ambient clock. The caller owns the UDP sockets, event loop (`poll` / `epoll` / `kqueue` /
+//!   IOCP), and monotonic microsecond clock (`now_us`).
+//! - **Opaque handles:** [`RtciConfig`] and [`RtciPeerConnection`] are opaque pointers with
+//!   explicit `NULL`-safe `*_free` destructors.
+//! - **Panic-safe boundary:** Every `extern "C"` entry point catches Rust unwinds before
+//!   crossing the FFI boundary, returns a typed [`RtciStatus`] code, and stores diagnostics in
+//!   a thread-local buffer readable via [`rtci_last_error`].
+//! - **Capabilities:** Covers JSEP offer/answer negotiation, trickle ICE, DTLS 1.3 + hybrid
+//!   post-quantum key exchange, RFC 9266 DTLS channel binding, reliable/unreliable data
+//!   channels, RTP tracks & PLI feedback, and W3C `getStats()` JSON snapshots.
+//!
+//! # Cargo Feature Flags
+//!
+//! Crypto provider features are additive; when both `crypto-ring` and `crypto-aws-lc-rs` are
+//! enabled, `ring` is selected by default.
+//!
+//! | Feature | Default | Description |
+//! | --- | --- | --- |
+//! | `crypto-ring` | **Yes** | Built-in `rtci-ring` + RustCrypto ML-KEM provider |
+//! | `crypto-aws-lc-rs` | No | Built-in AWS-LC (`aws-lc-rs`) provider |
+//! | `crypto-aws-lc-fips` | No | FIPS 140-3 validated module boundary via `aws-lc-fips-sys` |
+//!
+//! # Quick Start
+//!
+//! From C11 / C++17 (linking against `rtci::rtci` via CMake or `pkg-config`):
+//!
+//! ```c
+//! #include <assert.h>
+//! #include "rtci.h"
+//!
+//! int main(void) {
+//!     assert(rtci_abi_version() == RTCI_ABI_VERSION);
+//!     RtciConfig *cfg = rtci_config_new();
+//!     RtciPeerConnection *pc = rtci_peer_connection_new(cfg, /*now_us=*/0);
+//!     rtci_config_free(cfg);
+//!     /* Drive handle_read / poll_write / poll_event / poll_timeout in your loop... */
+//!     rtci_peer_connection_free(pc);
+//!     return 0;
+//! }
+//! ```
+//!
+//! The ABI version check is directly callable from Rust as well:
+//!
+//! ```
+//! use rtci_c::{RTCI_ABI_VERSION, rtci_abi_version};
+//!
+//! assert_eq!(rtci_abi_version(), RTCI_ABI_VERSION);
+//! ```
+//!
+//! # See Also
+//!
+//! - [`rtci`](https://docs.rs/rtci) — Underlying Rust sans-I/O WebRTC engine
+//! - [rtci.dev](https://rtci.dev) — Documentation site and C/C++ integration guides
 
 #![deny(unsafe_op_in_unsafe_fn)]
 #![warn(missing_docs)]

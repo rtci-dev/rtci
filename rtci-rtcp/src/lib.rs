@@ -3,20 +3,17 @@
 #![forbid(unsafe_code)]
 #![allow(dead_code)]
 
-//! Package rtcp implements encoding and decoding of RTCP packets according to RFCs 3550 and 5506,
-//! with the feedback messages of RFC 4585 and RFC 5104, the extended reports of RFC 3611 and the
+//! RTCP packet encoding and decoding for the [`rtci`](https://docs.rs/rtci) sans-I/O WebRTC stack.
+//!
+//! Implements RTCP according to RFCs 3550 and 5506, with the feedback messages of RFC 4585 and
+//! RFC 5104 (NACK, PLI, FIR, REMB, TWCC), the extended reports of RFC 3611, and the
 //! congestion control feedback of RFC 8888.
 //!
-//! RTCP is a sister protocol of the Real-time Transport Protocol (RTP). Its basic functionality
-//! and packet structure is defined in RFC 3550. RTCP provides out-of-band statistics and control
-//! information for an RTP session. It partners with RTP in the delivery and packaging of multimedia data,
-//! but does not transport any media data itself.
-//!
-//! The primary function of RTCP is to provide feedback on the quality of service (QoS)
-//! in media distribution by periodically sending statistics information such as transmitted octet
-//! and packet counts, packet loss, packet delay variation, and round-trip delay time to participants
-//! in a streaming multimedia session. An application may use this information to control quality of
-//! service parameters, perhaps by limiting flow, or using a different codec.
+//! RTCP is a sister protocol of the Real-time Transport Protocol ([`rtci-rtp`](https://docs.rs/rtci-rtp)).
+//! It provides out-of-band statistics and control information for an RTP session — transmitted
+//! octet and packet counts, packet loss, jitter, round-trip time, and congestion feedback —
+//! and is driven automatically by [`rtci-interceptor`](https://docs.rs/rtci-interceptor) inside
+//! [`rtci`](https://docs.rs/rtci). See [rtci.dev](https://rtci.dev) for guides.
 //!
 //! # Decoding RTCP packets
 //!
@@ -82,7 +79,6 @@ pub mod fuzz_oracles;
 mod fuzz_regressions_test;
 /// The BYE packet, by which a source announces it is leaving.
 pub mod goodbye;
-/// The four-byte header common to every RTCP packet.
 pub mod header;
 /// The [`Packet`] trait every RTCP packet type implements.
 pub mod packet;

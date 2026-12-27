@@ -51,7 +51,6 @@
 //! [RFC 8831]: https://datatracker.ietf.org/doc/html/rfc8831
 //! [`rtci-sctp`]: https://docs.rs/rtci-sctp
 
-/// One data channel's state and its read/write surface over an SCTP stream.
 pub mod data_channel;
 /// Typed errors returned by data channel operations and DCEP codecs.
 pub mod error;

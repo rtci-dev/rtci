@@ -1,8 +1,8 @@
-//! A sans-I/O video pipeline for the `rtci` WebRTC engine.
+//! A sans-I/O video pipeline for the [`rtci`](https://docs.rs/rtci) WebRTC engine.
 //!
-//! The receive side, codec-agnostic: RTP packets in, frames that a decoder can
-//! decode out, in decode order, at the time they are due, with key-frame requests when the
-//! picture is lost and the W3C `RTCInboundRtpStreamStats` video members measured on the way.
+//! The receive side is codec-agnostic: RTP packets in, frames that a decoder can decode out,
+//! in decode order, at the time they are due, with key-frame requests (PLI) when the reference
+//! chain breaks and the W3C `RTCInboundRtpStreamStats` video members measured on the way.
 //!
 //! ```text
 //!  RTP packets ─▶ assembly::PacketBuffer ─▶ reference::ReferenceFinder ─▶ buffer::FrameBuffer
@@ -16,8 +16,10 @@
 //!                                          render::RenderStats (freezes, pauses)
 //! ```
 //!
-//! The send side ([`send::SendPipeline`], phase 3): pictures in, RTP packets out, following
-//! the engine's congestion signals.
+//! The send side ([`send::SendPipeline`]): pictures in, RTP packets out, following the
+//! engine's congestion signals (`SimulcastRateAllocator`, `SvcRateAllocator`,
+//! `EncoderBitrateAdjuster`, `QualityScaler`, `CadenceAdapter`, `OveruseFrameDetector`, and
+//! [`sync`] A/V lip-sync).
 //!
 //! ```text
 //!  picture ─▶ pause? ─▶ frame-rate step ─▶ scale (resolution step) ─▶ encoder::VideoEncoder ─▶ payloader ─▶ RTP
@@ -26,16 +28,51 @@
 //!                                       request_key_frame (PLI, FIR, OnPacerDiscard; RFC 5104 3.5.1 limit)
 //! ```
 //!
-//! [`engine::VideoReceiver`] and [`engine::VideoSender`] connect the two pipelines to the `rtci`
-//! peer connection (feature `engine`).
+//! `engine::VideoReceiver` and `engine::VideoSender` connect the two pipelines to the `rtci`
+//! peer connection (feature `engine`, enabled by default).
 //!
 //! Like the engine, nothing here reads a clock, opens a device or starts a thread: the caller
 //! passes the time in. Decoding is the application's: the pipeline hands out
 //! [`receive::DecodeRequest`]s and takes the outcome back, so a decoder runs wherever the
 //! application wants it.
 //!
-//! See `docs/video-pipeline.md` in the repository for the design, what each part follows in
-//! libwebrtc and the specifications, and the phases.
+//! # Cargo Feature Flags
+//!
+//! | Feature | Default | Description |
+//! | --- | --- | --- |
+//! | `engine` | **Yes** | `engine::VideoReceiver` / `VideoSender` glue over [`rtci`](https://docs.rs/rtci) |
+//! | `vp8` | No | Pure-Rust VP8 software encoder and decoder (`vp8-encoder`, `vp8-decoder`) |
+//! | `av1-encode` | No | Pure-Rust AV1 software encoder (`rav1e`) |
+//! | `av1` | No | Pure-Rust AV1 software encode + decode (`rav1e` + `rav1d`; implies `av1-encode`) |
+//! | `isolation` | No | Out-of-process codec sandboxing harness |
+//! | `libvpx` | No | Runtime-loaded `libvpx` VP8/VP9 codec via `libloading` |
+//! | `dav1d` | No | Runtime-loaded `libdav1d` AV1 decoder via `libloading` |
+//! | `openh264` | No | Runtime-loaded Cisco OpenH264 binary (SHA-256 verified) via `libloading` |
+//! | `videotoolbox` | No | macOS / iOS VideoToolbox hardware acceleration (runtime-loaded) |
+//! | `vaapi` | No | Linux VA-API hardware acceleration (runtime-loaded) |
+//! | `nvcodec` | No | NVIDIA NVENC / NVDEC hardware acceleration (runtime-loaded) |
+//! | `mediafoundation` | No | Windows Media Foundation hardware acceleration (runtime-loaded) |
+//!
+//! # Quick Start
+//!
+//! Construct a receive pipeline using the Chrome playout profile:
+//!
+//! ```
+//! use rtci_video::{Codec, ReceiveConfig, ReceivePipeline};
+//! use std::time::Instant;
+//!
+//! let now = Instant::now();
+//! let mut pipeline = ReceivePipeline::new(Codec::Vp8, now, ReceiveConfig::chrome());
+//! assert!(pipeline.poll_frame(now).is_none());
+//! assert!(pipeline.poll_key_frame_request().is_none());
+//! ```
+//!
+//! # See Also
+//!
+//! - [`rtci`](https://docs.rs/rtci) — Core sans-I/O WebRTC peer connection engine
+//! - [`rtci-capture`](https://docs.rs/rtci-capture) — Camera, screen capture, and synthetic sources
+//! - [`rtci-audio`](https://docs.rs/rtci-audio) — Sans-I/O WebRTC audio pipeline
+//! - `docs/video-pipeline.md` in the repository and [rtci.dev](https://rtci.dev)
 
 #![warn(missing_docs)]
 #![deny(unsafe_op_in_unsafe_fn)]

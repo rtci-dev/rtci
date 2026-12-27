@@ -58,9 +58,21 @@
 //! assert_eq!(config.turn_serv_addr, "turn.example.com:3478");
 //! ```
 //!
+//! # Cargo Feature Flags
+//!
+//! | Feature | Default | Description |
+//! | --- | --- | --- |
+//! | `crypto-ring` | **Yes** | Built-in `rtci-ring` crypto provider |
+//! | `server` | **Yes** | Sans-I/O TURN server (`server` module) with quotas, REST credentials, and peer hardening |
+//! | `tls` | No | Native TURN-over-TLS (`turns:`, RFC 8656 / RFC 7350) listener with zero-downtime certificate hot-reload (implies `server`) |
+//! | `crypto-aws-lc-rs` | No | Built-in AWS-LC (`aws-lc-rs`) crypto provider |
+//! | `crypto-aws-lc-fips` | No | FIPS 140-3 validated module boundary via `aws-lc-fips-sys` |
+//! | `metrics` | No | Compatibility no-op kept so existing dependents continue to build |
+//!
 //! The application owns the socket: it feeds what arrives to the client, sends what the client
-//! queues, and adds the relayed address to its ICE agent as a relay candidate. The crate is
-//! re-exported as `rtci::turn`.
+//! queues, and adds the relayed address to its [`rtci-ice`](https://docs.rs/rtci-ice) agent as
+//! a relay candidate. The crate is re-exported by [`rtci`](https://docs.rs/rtci) as
+//! `rtci::turn`. See [rtci.dev](https://rtci.dev) for TURN deployment guides.
 //!
 //! [RFC 8656]: https://datatracker.ietf.org/doc/html/rfc8656
 //! [RFC 6062]: https://datatracker.ietf.org/doc/html/rfc6062

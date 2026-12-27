@@ -57,6 +57,14 @@
 //! # }
 //! ```
 //!
+//! # Cargo Feature Flags
+//!
+//! | Feature | Default | Description |
+//! | --- | --- | --- |
+//! | `crypto-ring` | **Yes** | Built-in `rtci-ring` crypto provider |
+//! | `crypto-aws-lc-rs` | No | Built-in AWS-LC (`aws-lc-rs`) crypto provider |
+//! | `crypto-aws-lc-fips` | No | FIPS 140-3 validated module boundary via `aws-lc-fips-sys` |
+//!
 //! # What stays with the application
 //!
 //! RFC 9605 leaves these to the application, and so does this crate: that a `base_key` has one
@@ -64,6 +72,10 @@
 //! 9.1); the key exchange and when keys change (sections 5, 7.3 and 9.2); what goes into the
 //! metadata, and that nothing uses it before decryption has authenticated it (section 9.4);
 //! and reassembling a ciphertext that was sent in several packets (section 4.4.4).
+//!
+//! Re-exported by [`rtci`](https://docs.rs/rtci) as `rtci::sframe`; pairs with
+//! [`rtci-crypto`](https://docs.rs/rtci-crypto) and [`rtci-sfu`](https://docs.rs/rtci-sfu).
+//! See [rtci.dev](https://rtci.dev) for guides.
 //!
 //! [RFC 9605]: https://www.rfc-editor.org/rfc/rfc9605
 

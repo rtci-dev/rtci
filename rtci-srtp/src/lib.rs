@@ -56,12 +56,23 @@
 //! assert_eq!(ProtectionProfile::AeadAes128Gcm.auth_key_len(), 0);
 //! ```
 //!
+//! # Cargo Feature Flags
+//!
+//! | Feature | Default | Description |
+//! | --- | --- | --- |
+//! | `crypto-ring` | **Yes** | Built-in `rtci-ring` crypto provider |
+//! | `crypto-aws-lc-rs` | No | Built-in AWS-LC (`aws-lc-rs`) crypto provider |
+//! | `crypto-aws-lc-fips` | No | FIPS 140-3 validated module boundary via `aws-lc-fips-sys` |
+//! | `openssl` | No | Optional OpenSSL AES-CTR cipher backend |
+//! | `vendored-openssl` | No | Compiles and statically links a vendored OpenSSL (implies `openssl`) |
+//!
 //! Most applications do not depend on this crate directly — the
-//! [`rtci`](https://docs.rs/rtci) crate creates the contexts from the DTLS handshake and
-//! applies them to media as one layer of the peer-connection pipeline.
+//! [`rtci`](https://docs.rs/rtci) crate creates the contexts from the
+//! [`rtci-dtls`](https://docs.rs/rtci-dtls) handshake and applies them to media as one layer
+//! of the peer-connection pipeline.
 //! Applications constructing contexts directly can select cryptography explicitly with
-//! [`context::Context::new`]; [`context::Context::new`] retains default-provider
-//! compatibility.
+//! [`context::Context::new`] via [`rtci-crypto`](https://docs.rs/rtci-crypto). See
+//! [rtci.dev](https://rtci.dev) for guides.
 //!
 //! [RFC 3711]: https://datatracker.ietf.org/doc/html/rfc3711
 //! [RFC 5764]: https://datatracker.ietf.org/doc/html/rfc5764

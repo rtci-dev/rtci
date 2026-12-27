@@ -23,7 +23,6 @@ mod candidate_test;
 
 /// Host candidates: an address on a local interface.
 pub mod candidate_host;
-/// A local/remote candidate pair and its check state.
 pub mod candidate_pair;
 /// Peer-reflexive candidates, learned from an inbound check's source address.
 pub mod candidate_peer_reflexive;

@@ -55,6 +55,13 @@
 //! let segment = recorder.finish().unwrap().expect("final segment");
 //! assert_eq!(&segment.data[0..4], &[0x1A, 0x45, 0xDF, 0xA3]);
 //! ```
+//!
+//! # See Also
+//!
+//! - [`rtci`](https://docs.rs/rtci) — Core sans-I/O WebRTC peer connection engine
+//! - [`rtci-sfu`](https://docs.rs/rtci-sfu) — Sans-I/O multi-room SFU
+//! - [`rtci-ingest`](https://docs.rs/rtci-ingest) — RTSP / RTMP / SRT ingest bridge
+//! - [rtci.dev](https://rtci.dev) — Documentation site and guides
 
 pub mod captions;
 pub mod compliance;

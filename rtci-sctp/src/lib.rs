@@ -1,8 +1,9 @@
 //! SCTP for the Sans-I/O WebRTC stack.
 //!
-//! The Stream Control Transmission Protocol ([RFC 4960]) with the extensions WebRTC data
-//! channels need: partial reliability ([RFC 3758]) and stream reset / reconfiguration
-//! ([RFC 6525]). In WebRTC, SCTP runs *over* DTLS rather than over IP, and carries the data
+//! The Stream Control Transmission Protocol ([RFC 9260], obsoleting [RFC 4960]) with the
+//! extensions WebRTC data channels need: partial reliability ([RFC 3758]), stream reset /
+//! reconfiguration ([RFC 6525]), and user-message interleaving via I-DATA ([RFC 8260]). In
+//! WebRTC, SCTP runs *over* DTLS ([RFC 8261]) rather than over IP, and carries the data
 //! channels described by [`rtci-datachannel`].
 //!
 //! This is a fully deterministic implementation of the protocol logic. It contains no
@@ -19,6 +20,12 @@
 //! * [`Stream`] — one stream's reads, writes and reliability
 //!   settings.
 //! * [`Chunks`] — a reassembled inbound message, delivered once every fragment has arrived.
+//!
+//! # Cargo Feature Flags
+//!
+//! | Feature | Default | Description |
+//! | --- | --- | --- |
+//! | `bench` | No | Exposes benchmark helpers used by workspace Criterion benches |
 //!
 //! # Example
 //!
@@ -40,11 +47,15 @@
 //!
 //! Most applications do not depend on this crate directly — the [`rtci`](https://docs.rs/rtci)
 //! crate drives it as one layer of the peer-connection pipeline and exposes data channels,
-//! and [`webrtc`](https://docs.rs/webrtc) wraps that in an async API.
+//! and [`rtci-stream-driver`](https://docs.rs/rtci-stream-driver) provides the async socket
+//! driver. See [rtci.dev](https://rtci.dev) for guides.
 //!
+//! [RFC 9260]: https://datatracker.ietf.org/doc/html/rfc9260
 //! [RFC 4960]: https://datatracker.ietf.org/doc/html/rfc4960
 //! [RFC 3758]: https://datatracker.ietf.org/doc/html/rfc3758
 //! [RFC 6525]: https://datatracker.ietf.org/doc/html/rfc6525
+//! [RFC 8260]: https://datatracker.ietf.org/doc/html/rfc8260
+//! [RFC 8261]: https://datatracker.ietf.org/doc/html/rfc8261
 //! [`rtci-datachannel`]: https://docs.rs/rtci-datachannel
 
 #![warn(rust_2018_idioms)]

@@ -1334,6 +1334,7 @@ Which sections of each are implemented, and which are not, is in [docs/conforman
 
 ## Documentation
 
+- [Documentation index](docs/README.md) - Categorized master index of every in-repo guide, audit, and reference (including [migration guides](docs/migrations/README.md) and [Lean 4 formal verification](formal/lean/README.md))
 - [rtci.dev](https://rtci.dev) - The documentation site
 - API documentation: [docs.rs/rtci](https://docs.rs/rtci) for the root crate, and `https://docs.rs/rtci-<crate>` for each
   crate below it (for example [rtci-sctp](https://docs.rs/rtci-sctp)); `cargo doc --open` builds the same locally

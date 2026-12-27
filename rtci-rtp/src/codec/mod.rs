@@ -10,7 +10,6 @@ pub mod dependency_descriptor;
 pub mod g7xx;
 /// H.264 payload format ([RFC 6184]): STAP-A aggregation and FU-A fragmentation.
 pub mod h264;
-/// H.265/HEVC payload format ([RFC 7798]).
 pub mod h265;
 /// A format-agnostic payload (bytes the RTP layer does not parse, such as SFrame).
 pub mod opaque;

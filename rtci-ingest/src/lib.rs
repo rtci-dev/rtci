@@ -2,20 +2,71 @@
 #![warn(missing_docs)]
 #![warn(rust_2018_idioms)]
 
-//! Pure-Rust sans-I/O RTSP, RTMP, and SRT/MPEG-TS ingest bridge for WebRTC RTP.
+//! Pure-Rust sans-I/O RTSP, RTMP, and SRT/MPEG-TS ingest and egress bridge for WebRTC RTP.
 //!
-//! `rtci-ingest` converts broadcast and IP-camera ingest protocols directly into
-//! [`rtp::packet::Packet`] instances without transcoding:
+//! `rtci-ingest` converts broadcast encoders (OBS, FFmpeg, hardware encoders) and IP-camera
+//! feeds directly into [`rtp::packet::Packet`] instances — and egresses streams back out over
+//! RTMP or SRT — with zero transcoding, zero `unsafe` code (`#![forbid(unsafe_code)]`), and
+//! zero async-runtime or ambient wall-clock dependencies.
 //!
-//! - [`h264`] — RFC 6184 H.264 RTP packetizer (Annex-B and AVCC, Single NALU + FU-A,
-//!   SPS/PPS caching and injection before IDR keyframes).
-//! - [`rtsp`] — Sans-I/O RTSP 1.0 client (RFC 2326) with TCP interleaved `$` RTP/RTCP demuxing.
-//! - [`rtmp`] — Sans-I/O RTMP 1.0 ingest server with C0/C1/C2 handshake, chunk stream demuxing,
-//!   AMF0 command handling, and FLV/Enhanced-RTMP media demuxing.
-//! - [`mpegts`] — Sans-I/O 188-byte MPEG-TS PAT/PMT/PES demuxer with 33-bit 90 kHz PTS/DTS
-//!   extraction.
-//! - [`srt`] — Sans-I/O SRT ingest receiver with Induction/Conclusion handshake, `SRT_CMD_SID`
-//!   stream ID extraction, ordered delivery, and integrated MPEG-TS demuxing.
+//! # Architecture & Modules
+//!
+//! - [`h264`] — RFC 6184 H.264 RTP packetizer ([`h264::H264Packetizer`], Annex-B and AVCC,
+//!   Single NALU + FU-A, SPS/PPS caching and injection before IDR keyframes).
+//! - [`rtsp`] — Sans-I/O RTSP 1.0 client ([`RtspClient`], RFC 2326) with Digest auth and TCP
+//!   interleaved `$` RTP/RTCP demuxing.
+//! - [`rtmp`] — Sans-I/O RTMP 1.0 ingest server with C0/C1/C2 handshake, chunk stream
+//!   demuxing, AMF0 command handling, and FLV/Enhanced-RTMP media demuxing.
+//! - [`rtmp_client`] — Sans-I/O RTMP 1.0 publisher ([`RtmpPublisher`]) for live egress to
+//!   RTMP ingest servers.
+//! - [`mpegts`] — Sans-I/O 188-byte MPEG-TS PAT/PMT/PES demuxer ([`MpegTsDemuxer`]) and muxer
+//!   ([`MpegTsMuxer`]) with 33-bit 90 kHz PTS/DTS handling.
+//! - [`srt`], [`srt_sender`], [`srt_crypto`] — Sans-I/O SRT ingest receiver ([`SrtIngest`]),
+//!   live sender ([`SrtSender`]), and AES-CTR passphrase encryption ([`SrtCipherContext`]) with
+//!   Induction/Conclusion handshake, `SRT_CMD_SID` stream IDs, NAK loss lists, and integrated
+//!   MPEG-TS framing.
+//! - [`error`] — Typed [`IngestError`] and [`Result`] alias.
+//!
+//! # Cargo Feature Flags
+//!
+//! This crate has no optional Cargo features; all ingest and egress protocol modules are
+//! compiled unconditionally in pure Rust.
+//!
+//! # Quick Start
+//!
+//! Packetize an Annex-B H.264 access unit (SPS + PPS + IDR slice) directly into RTP packets:
+//!
+//! ```
+//! use rtci_ingest::IngestCodec;
+//! use rtci_ingest::h264::{DEFAULT_MTU, H264Packetizer};
+//!
+//! # fn main() -> rtci_ingest::Result<()> {
+//! let mut packetizer = H264Packetizer::new(
+//!     IngestCodec::H264.default_payload_type(),
+//!     0x1234_5678,
+//!     DEFAULT_MTU,
+//! )?;
+//!
+//! // Minimal Annex-B stream: SPS (type 7), PPS (type 8), IDR slice (type 5).
+//! let annex_b: &[u8] = &[
+//!     0, 0, 0, 1, 0x67, 0x42, 0x00, 0x1E,
+//!     0, 0, 0, 1, 0x68, 0xCE, 0x3C, 0x80,
+//!     0, 0, 0, 1, 0x65, 0x88, 0x84, 0x21,
+//! ];
+//! let packets = packetizer.packetize_annex_b(annex_b, 90_000)?;
+//! assert!(!packets.is_empty());
+//! assert!(packets.last().unwrap().header.marker);
+//! # Ok(())
+//! # }
+//! ```
+//!
+//! # See Also
+//!
+//! - [`rtci`](https://docs.rs/rtci) — Core sans-I/O WebRTC peer connection engine
+//! - [`rtci-rtp`](https://docs.rs/rtci-rtp) — RTP packet types and codec payloaders
+//! - [`rtci-sfu`](https://docs.rs/rtci-sfu) — Sans-I/O multi-room SFU
+//! - [`rtci-record`](https://docs.rs/rtci-record) — WebM / fMP4 live A/V recording
+//! - [rtci.dev](https://rtci.dev) — Documentation site and guides
 
 pub mod error;
 pub mod h264;

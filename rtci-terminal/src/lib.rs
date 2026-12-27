@@ -1,15 +1,87 @@
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
-//! Sans-I/O distributed thin-terminal protocol, semantic UI diff/patch engine,
-//! cross-terminal screen handoff, multi-room microphone floor arbitration, and
-//! DTLS channel-bound progressive trust gating for the Brainwires Terminal Fabric.
+//! Sans-I/O distributed thin-terminal protocol, semantic UI diff/patch engine, cross-terminal
+//! screen handoff, multi-room microphone floor arbitration, and DTLS channel-bound
+//! progressive trust gating for the Brainwires Terminal Fabric on [`rtci`](https://docs.rs/rtci).
 //!
 //! `rtci-terminal` is intentionally transport- and runtime-agnostic:
+//!
 //! - Zero `unsafe` code (`#![forbid(unsafe_code)]`).
-//! - Zero async runtime or wall-clock calls (all time-dependent methods take `now: Instant`).
+//! - Zero async runtime or ambient wall-clock calls (all time-dependent methods take
+//!   `now: Instant`).
 //! - Zero cryptographic dependencies (channel-bound step-up verification plugs in via
 //!   [`StepUpVerifier`]).
+//!
+//! # Architecture & Modules
+//!
+//! - [`hub`] — Unified sans-I/O [`TerminalHub`] orchestrating sessions, surfaces, mic floor
+//!   arbitration, and progressive trust decisions.
+//! - [`protocol`] — Wire [`Envelope`] framing and typed [`ControlMessage`], [`UiMessage`],
+//!   and [`InputMessage`] payloads across form factors ([`TerminalFormFactor`]).
+//! - [`ui`] — Validated, theme-agnostic [`Surface`] / [`SemanticNode`] trees and minimal
+//!   [`UiPatch`] diff/apply primitives ([`diff_surface`], [`apply_patch`]).
+//! - [`surface_manager`] — Authoritative surface registry supporting [`HandoffMode::Move`]
+//!   and [`HandoffMode::Mirror`] handoffs across terminals.
+//! - [`arbiter`] — Multi-room microphone floor arbiter ([`MultiRoomMicArbiter`]) using
+//!   RFC 6464 dBov levels and `abs-capture-time` tie-breaking.
+//! - [`trust`] — Progressive [`TrustTier`] gate ([`TrustGate`]) bound to RFC 9266 DTLS
+//!   channel bindings (`EXPORTER-Channel-Binding`).
+//! - [`telemetry`] — Compact CDR / MAVLink v2 robotics and sensor telemetry framing.
+//! - Opt-in `moq_fanout` module (feature `moq`, enabled by default): fans out semantic UI
+//!   keyframes/patches and room control messages over [`rtci-moq`](https://docs.rs/rtci-moq).
+//!
+//! # Cargo Feature Flags
+//!
+//! | Feature | Default | Description |
+//! | --- | --- | --- |
+//! | `moq` | **Yes** | Enables `moq_fanout` (`MoqTerminalFanout`) bridging terminal surfaces onto `rtci-moq` |
+//!
+//! # Quick Start
+//!
+//! Construct a [`TerminalHub`] and compute/apply a minimal [`UiPatch`] between two validated
+//! [`Surface`] revisions:
+//!
+//! ```
+//! use rtci_terminal::{
+//!     ActionIntent, HubConfig, LayoutHint, NodeId, SemanticNode, Surface, SurfaceDomain,
+//!     SurfaceId, TerminalHub, TrustTier, apply_patch, diff_surface,
+//! };
+//!
+//! # fn main() -> Result<(), Box<dyn std::error::Error>> {
+//! let _hub = TerminalHub::new(HubConfig::default());
+//!
+//! let v1 = Surface {
+//!     id: SurfaceId::new("home-overview"),
+//!     title: "Home".to_owned(),
+//!     domain: SurfaceDomain::Home,
+//!     layout: LayoutHint::Dashboard,
+//!     revision: 1,
+//!     root: SemanticNode::Button {
+//!         id: NodeId::new("lights"),
+//!         label: "Lights Off".to_owned(),
+//!         intent: ActionIntent::Primary,
+//!         min_trust: TrustTier::Ambient,
+//!     },
+//! };
+//! let mut v2 = v1.clone();
+//! v2.revision = 2;
+//! v2.title = "Home — Evening".to_owned();
+//!
+//! let patch = diff_surface(&v1, &v2);
+//! let mut applied = v1.clone();
+//! apply_patch(&mut applied, &patch)?;
+//! assert_eq!(applied, v2);
+//! # Ok(())
+//! # }
+//! ```
+//!
+//! # See Also
+//!
+//! - [`rtci`](https://docs.rs/rtci) — Core sans-I/O WebRTC peer connection engine
+//! - [`rtci-moq`](https://docs.rs/rtci-moq) — Sans-I/O Media over QUIC Transport relay
+//! - [`rtci-audio`](https://docs.rs/rtci-audio) — Voice AI pipeline and RFC 6464 VAD
+//! - [rtci.dev](https://rtci.dev) — Documentation site and guides
 
 pub mod arbiter;
 pub mod error;
