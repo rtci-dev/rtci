@@ -76,5 +76,7 @@ remote peer, a TURN server, an mDNS responder or a signalling channel, and the p
 example programs in `examples/` and test-only dependencies, which are not part of a released
 library.
 
-For reviewers: [docs/security-review-brief.md](docs/security-review-brief.md) sets out the scope,
-the threat model, the attack surface and what has already been checked.
+For reviewers: [docs/security-audit-packet.md](docs/security-audit-packet.md) is the turnkey
+`v1.5.2` external audit handoff packet (entry-point matrix, risk-tiered `unsafe` inventory, and
+reproducible verification playbook), complementing [docs/security-review-brief.md](docs/security-review-brief.md)
+and [docs/security-audit-scope.md](docs/security-audit-scope.md).
