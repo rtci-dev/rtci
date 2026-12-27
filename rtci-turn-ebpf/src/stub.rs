@@ -6,8 +6,11 @@
 
 use std::net::{SocketAddr, SocketAddrV4};
 
-use crate::abi::OffloadStats;
-use crate::{ChannelOffloadRoute, OffloadConfig, OffloadEngine, OffloadError};
+use crate::abi::{OffloadStats, PolicerStats, RouteStats};
+use crate::{
+    ChannelOffloadRoute, ChannelOffloadRouteV6, OffloadConfig, OffloadEngine, OffloadError,
+    OffloadRule,
+};
 
 /// Returns `0` on non-Linux targets (kernel `bpf_ktime_get_ns()` does not exist).
 #[inline]
@@ -38,11 +41,22 @@ impl StubOffload {
         &[]
     }
 
+    pub const fn supports_in_kernel_policing(&self) -> bool {
+        false
+    }
+
     pub const fn route_count(&self) -> usize {
         0
     }
 
     pub fn upsert_channel_route(&self, _route: ChannelOffloadRoute) -> Result<(), OffloadError> {
+        Err(OffloadError::UnsupportedPlatform)
+    }
+
+    pub fn upsert_channel_route_v6(
+        &self,
+        _route: ChannelOffloadRouteV6,
+    ) -> Result<(), OffloadError> {
         Err(OffloadError::UnsupportedPlatform)
     }
 
@@ -73,6 +87,25 @@ impl StubOffload {
     }
 
     pub fn stats(&self) -> Result<OffloadStats, OffloadError> {
+        Err(OffloadError::UnsupportedPlatform)
+    }
+
+    pub fn policer_stats(&self) -> Result<PolicerStats, OffloadError> {
+        Err(OffloadError::UnsupportedPlatform)
+    }
+
+    pub fn route_stats(&self, _rule: &OffloadRule) -> Result<Option<RouteStats>, OffloadError> {
+        Err(OffloadError::UnsupportedPlatform)
+    }
+
+    pub fn all_route_stats(&self) -> Result<Vec<(OffloadRule, RouteStats)>, OffloadError> {
+        Err(OffloadError::UnsupportedPlatform)
+    }
+
+    pub fn remove_rule_with_stats(
+        &self,
+        _rule: &OffloadRule,
+    ) -> Result<Option<RouteStats>, OffloadError> {
         Err(OffloadError::UnsupportedPlatform)
     }
 

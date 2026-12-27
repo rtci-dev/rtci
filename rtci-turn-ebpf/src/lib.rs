@@ -32,9 +32,10 @@ use std::time::Duration;
 use thiserror::Error;
 
 pub use abi::{
-    CHANNEL_MAX, CHANNEL_MIN, ChannelActionV6, ChannelKeyV6, ClientToPeerKey, ClientToPeerVal,
-    OffloadStats, PeerActionV6, PeerKeyV6, PeerToClientKey, PeerToClientVal, RateLimitState,
-    TURN_FLAG_STATIC_L2, TURN_FLAG_ZERO_UDP_CSUM, TURN_OFFLOAD_MAX_ENTRIES,
+    BPF_MAX_REFILL_DT_NS, CHANNEL_MAX, CHANNEL_MIN, ChannelActionV6, ChannelKeyV6, ClientToPeerKey,
+    ClientToPeerVal, KernelRateLimit, OffloadStats, PeerActionV6, PeerKeyV6, PeerToClientKey,
+    PeerToClientVal, PolicerStats, ROUTE_FAMILY_IPV4, ROUTE_FAMILY_IPV6, RateLimitState, RouteKey,
+    RouteStats, TURN_FLAG_STATIC_L2, TURN_FLAG_ZERO_UDP_CSUM, TURN_OFFLOAD_MAX_ENTRIES,
 };
 pub use rewrite::{PolicerVerdict, RateLimiter};
 
@@ -526,6 +527,35 @@ impl OffloadRule {
         self
     }
 
+    /// Computes the canonical address-family-neutral [`RouteKey`] for `ROUTE_STATS`
+    /// and `RATE_LIMITS` lookups.
+    pub fn route_key(&self) -> Result<RouteKey, OffloadError> {
+        if !(CHANNEL_MIN..=CHANNEL_MAX).contains(&self.channel) {
+            return Err(OffloadError::InvalidChannel {
+                channel: self.channel,
+            });
+        }
+        match (self.client, self.server) {
+            (SocketAddr::V4(c), SocketAddr::V4(s)) => Ok(RouteKey::from_v4(
+                *c.ip(),
+                *s.ip(),
+                c.port(),
+                s.port(),
+                self.channel,
+            )),
+            (SocketAddr::V6(c), SocketAddr::V6(s)) => Ok(RouteKey::from_v6(
+                *c.ip(),
+                *s.ip(),
+                c.port(),
+                s.port(),
+                self.channel,
+            )),
+            _ => Err(OffloadError::InvalidRoute {
+                reason: "offload rule addresses must share the same IP address family",
+            }),
+        }
+    }
+
     /// Converts an all-IPv4 rule into a [`ChannelOffloadRoute`].
     pub fn to_v4_route(&self) -> Result<ChannelOffloadRoute, OffloadError> {
         match (self.client, self.server, self.relay, self.peer) {
@@ -734,10 +764,26 @@ impl TurnOffload {
         self.inner.route_count()
     }
 
+    /// Returns `true` on Linux when the loaded BPF ELF contains both `RATE_LIMITS`
+    /// and `ROUTE_STATS` maps for in-kernel token-bucket policing and per-route accounting.
+    #[must_use]
+    pub fn supports_in_kernel_policing(&self) -> bool {
+        self.inner.supports_in_kernel_policing()
+    }
+
     /// Inserts or updates a bidirectional `ChannelData` offload route in `CLIENT_TO_PEER`
     /// and `PEER_TO_CLIENT`.
     pub fn upsert_channel_route(&self, route: ChannelOffloadRoute) -> Result<(), OffloadError> {
         self.inner.upsert_channel_route(route)
+    }
+
+    /// Inserts or updates a bidirectional IPv6 `ChannelData` offload route in
+    /// `CLIENT_TO_PEER_V6` and `PEER_TO_CLIENT_V6`.
+    pub fn upsert_channel_route_v6(
+        &self,
+        route: ChannelOffloadRouteV6,
+    ) -> Result<(), OffloadError> {
+        self.inner.upsert_channel_route_v6(route)
     }
 
     /// Removes a single channel route for `(client, server, channel)`.
@@ -777,6 +823,41 @@ impl TurnOffload {
     /// Aggregates per-CPU packet and byte counters from `OFFLOAD_STATS`.
     pub fn stats(&self) -> Result<OffloadStats, OffloadError> {
         self.inner.stats()
+    }
+
+    /// Aggregates global per-CPU policer drop counters from `POLICER_STATS`.
+    pub fn policer_stats(&self) -> Result<PolicerStats, OffloadError> {
+        self.inner.policer_stats()
+    }
+
+    /// Aggregates per-CPU packet, byte, policer drop, and last-activity counters
+    /// from `ROUTE_STATS` for the specified [`OffloadRule`].
+    ///
+    /// Returns `Ok(None)` if the route is not installed and has no kernel stats entry.
+    pub fn route_stats(&self, rule: &OffloadRule) -> Result<Option<RouteStats>, OffloadError> {
+        self.inner.route_stats(rule)
+    }
+
+    /// Returns `(OffloadRule, RouteStats)` for every currently installed IPv4 and IPv6 route.
+    pub fn all_route_stats(&self) -> Result<Vec<(OffloadRule, RouteStats)>, OffloadError> {
+        self.inner.all_route_stats()
+    }
+
+    /// Removes an IPv4 or IPv6 [`OffloadRule`] along with its `RATE_LIMITS` and
+    /// `ROUTE_STATS` entries.
+    pub fn remove_rule(&self, rule: &OffloadRule) -> Result<(), OffloadError> {
+        let _ = self.inner.remove_rule_with_stats(rule)?;
+        Ok(())
+    }
+
+    /// Removes an IPv4 or IPv6 [`OffloadRule`] and returns its final aggregated
+    /// [`RouteStats`] captured after detaching the match maps so zero tail bytes
+    /// are lost when an allocation closes.
+    pub fn remove_rule_with_stats(
+        &self,
+        rule: &OffloadRule,
+    ) -> Result<Option<RouteStats>, OffloadError> {
+        self.inner.remove_rule_with_stats(rule)
     }
 
     /// Configures or updates the in-kernel token-bucket rate limit (`max_bps`, `burst_bytes`)
@@ -833,7 +914,8 @@ impl TurnOffload {
                 )
             }
             (SocketAddr::V6(_), SocketAddr::V6(_), SocketAddr::V6(_), SocketAddr::V6(_)) => {
-                let _ = rule.to_v6_route()?;
+                let route = rule.to_v6_route()?;
+                self.upsert_channel_route_v6(route)?;
                 self.set_rate_limit(
                     rule.client,
                     rule.server,
@@ -992,6 +1074,15 @@ mod tests {
         let bad_v6 = ChannelOffloadRouteV6::new(client_v6, unspec_v6, relay_v6, peer_v6, 0x4001, 0);
         assert!(matches!(
             bad_v6.to_abi(),
+            Err(OffloadError::InvalidRoute { .. })
+        ));
+
+        // Canonical RouteKey derivation for both IPv4 and IPv6 rules.
+        let rk_v6 = rule.route_key().expect("valid IPv6 route_key");
+        assert_eq!(rk_v6.family, ROUTE_FAMILY_IPV6);
+        assert_eq!(abi::be_to_u16(rk_v6.channel_num), 0x4005);
+        assert!(matches!(
+            mixed.route_key(),
             Err(OffloadError::InvalidRoute { .. })
         ));
     }
