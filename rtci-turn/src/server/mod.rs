@@ -1858,7 +1858,29 @@ impl Server {
         tuple: FiveTuple,
         channel: u16,
     ) -> Option<(RelayId, SocketAddr, Instant)> {
-        if self.config.max_bps > 0 || !ChannelNumber(channel).valid() {
+        if self.config.max_bps > 0 {
+            return None;
+        }
+        let (relay, peer, valid_until, _) = self.channel_route_policed(now, tuple, channel)?;
+        Some((relay, peer, valid_until))
+    }
+
+    /// Like [`channel_route`](Self::channel_route), but also returns active UDP channel
+    /// routes when [`ServerConfig::max_bps`] is non-zero, along with the server's
+    /// configured bandwidth cap in **bytes per second** (`0` = unlimited).
+    ///
+    /// Intended for kernel eBPF offload drivers (such as `rtci-turn-ebpf`) that enforce
+    /// `max_bps` in-kernel via `RATE_LIMITS` rather than falling back to userspace.
+    /// Callers forwarding the cap to APIs measured in bits per second must multiply by `8`
+    /// (`max_bps.saturating_mul(8)`).
+    #[must_use]
+    pub fn channel_route_policed(
+        &self,
+        now: Instant,
+        tuple: FiveTuple,
+        channel: u16,
+    ) -> Option<(RelayId, SocketAddr, Instant, u64)> {
+        if !ChannelNumber(channel).valid() {
             return None;
         }
         let allocation = self.allocations.get(&tuple)?;
@@ -1898,7 +1920,7 @@ impl Server {
             exp
         };
         let valid_until = allocation.expires.min(ch_exp).min(perm_exp);
-        Some((relay, peer, valid_until))
+        Some((relay, peer, valid_until, self.config.max_bps))
     }
 
     /// Zero-copy fast path for a client `ChannelData` message (first two bits `01`).
