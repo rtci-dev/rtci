@@ -86,7 +86,7 @@ Master index of all in-repository documentation for **`rtci`**.
 | [migrations/README.md](migrations/README.md) | Side-by-side migration guides from other WebRTC engines, TURN relays, and SFUs: [`webrtc-rs`](migrations/from-webrtc-rs.md), [`str0m`](migrations/from-str0m.md), [Pion](migrations/from-pion.md), [`libwebrtc`](migrations/from-libwebrtc.md), [`coturn`](migrations/from-coturn.md), and [`mediasoup` / LiveKit](migrations/from-mediasoup-livekit.md) |
 | [migration-0.9-to-1.0.md](migration-0.9-to-1.0.md) | Upgrading `rtci` from `0.9.x` to `1.0.0` |
 | [migration-0.9.md](migration-0.9.md) | Upgrading `rtci` from `0.8.x` to `0.9.x` |
-| [rename.md](rename.md) | History and mapping of the `rtc` → `rtci` crate rename at `0.1.0` |
+| [rename.md](rename.md) | History and mapping of the upstream crate rename to `rtci` at `0.1.0` |
 | [stability.md](stability.md) | Workspace crate stability tiers, MSRV policy, deprecation rules, and 1.0 guarantees |
 | [semver.md](semver.md) | API stability and `#[non_exhaustive]` enum policy and inventory |
 | [releasing.md](releasing.md) | Release checklist, crate publish order, and verification gates |
