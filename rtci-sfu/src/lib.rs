@@ -1,32 +1,67 @@
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
-//! Sans-I/O Selective Forwarding Unit (SFU) on [`rtci`].
+//! Sans-I/O Selective Forwarding Unit (SFU) on [`rtci`](https://docs.rs/rtci).
 //!
-//! ## Core modules (always available, zero async/HTTP dependencies)
+//! `rtci-sfu` provides multi-room media routing, simulcast RID and single-SSRC SVC layer
+//! switching, codec descriptor rewriting, active-speaker detection, priority-weighted
+//! bandwidth allocation, SDP-less `DirectApi` cascading, and multi-region federation in pure
+//! Rust (`#![forbid(unsafe_code)]`).
 //!
-//! * [`room`]: multi-room, multi-publisher routing (`RoomManager`, `Room`, selective
-//!   subscriptions, mute/pause, active-speaker integration, per-subscriber BWE allocation).
-//! * [`layers`]: unified simulcast RID (`SubscriberLayers`) and single-SSRC SVC
+//! # Architecture & Modules
+//!
+//! Core modules (always available, zero async or HTTP dependencies):
+//!
+//! * [`room`] — Multi-room, multi-publisher routing (`RoomManager`, `Room`, selective
+//!   subscriptions, Last-N video caps, Dynacast pause/resume, graceful node drain, and
+//!   active-speaker / BWE integration).
+//! * [`layers`] — Unified simulcast RID (`SubscriberLayers`) and single-SSRC SVC
 //!   (`SvcLayerRouter`) layer selection with immediate downgrade and hysteresis-gated upgrade.
-//! * [`rewrite`]: continuous RTP sequence number, timestamp, VP8 PictureID/TL0PICIDX, VP9
+//! * [`rewrite`] — Continuous RTP sequence number, timestamp, VP8 PictureID/TL0PICIDX, VP9
 //!   PictureID/TL0PICIDX, and AV1 Dependency Descriptor `frame_number` rewriting across
 //!   layer switches and skipped SVC frames.
-//! * [`vp8`], [`vp9`], [`dd`]: codec payload/extension descriptor helpers.
-//! * [`speaker`]: RFC 6464 `AudioLevelExtension` active-speaker detector.
-//! * [`bwe`]: priority-weighted multi-track GCC bandwidth allocator.
-//! * [`cascade`]: zero-SDP encrypted SFU-to-SFU cross-node cascading built on
+//! * [`vp8`], [`vp9`], [`dd`] — Codec payload and RTP header-extension descriptor helpers.
+//! * [`speaker`] — RFC 6464 `AudioLevelExtension` active-speaker detector.
+//! * [`bwe`] — Priority-weighted multi-track GCC bandwidth allocator.
+//! * [`cascade`] — Zero-SDP encrypted SFU-to-SFU cross-node cascading built on
 //!   `RTCPeerConnection::direct_api()`.
-//! * [`federation`]: pure sans-I/O multi-region SFU federation router with health-weighted
-//!   Dijkstra routing, demand-driven cascading, active-speaker pinning, and automatic failover.
+//! * [`federation`] — Pure sans-I/O multi-region SFU federation router ([`FederationRouter`])
+//!   with health-weighted Dijkstra routing, demand-driven cascading, active-speaker pinning,
+//!   and automatic failover.
+//! * [`multiroom`] — Multi-room audio routing and floor ducking ([`MultiRoomAudioRouter`]).
 //!
-//! ## Optional feature-gated adapters
+//! # Cargo Feature Flags
 //!
-//! * `whip` (default): single-room WHIP/WHEP [`sfu::Sfu`] engine and framework-free
-//!   [`http::SfuHttp`] adapter over `rtci-whip`.
-//! * `driver`: `driver::SfuDriver` over any `rtci-stream-driver::runtime::Runtime`.
-//! * `shard`: multi-core `shard::ShardSfuHost` over `rtci-stream-driver::shard::ShardPool`
-//!   with shared-port `UfragMux`.
+//! | Feature | Default | Description |
+//! | --- | --- | --- |
+//! | `whip` | **Yes** | Single-room WHIP/WHEP `sfu::Sfu` engine and framework-free `http::SfuHttp` adapter over [`rtci-whip`](https://docs.rs/rtci-whip) |
+//! | `driver` | No | `driver::SfuDriver` over any `rtci_stream_driver::runtime::Runtime` (implies `whip`) |
+//! | `shard` | No | Multi-core `shard::ShardSfuHost` over `rtci_stream_driver::shard::ShardPool` with shared-port `UfragMux` (implies `whip`) |
+//! | `virtual-time` | No | Enables `rtci/deterministic` and `rtci-stream-driver/runtime-mock` for deterministic virtual-time tests |
+//!
+//! # Quick Start
+//!
+//! Create a [`room::RoomManager`] with Last-N video capping and obtain a room (works with
+//! default features, zero I/O required):
+//!
+//! ```
+//! use rtci_sfu::room::{RoomConfig, RoomManager};
+//!
+//! let mut manager = RoomManager::new(RoomConfig::default())
+//!     .with_default_max_forwarded_video_tracks(Some(9));
+//!
+//! let room = manager.room_mut("standup-room");
+//! assert_eq!(room.id(), "standup-room");
+//! assert!(manager.room("standup-room").is_some());
+//! ```
+//!
+//! # See Also
+//!
+//! - [`rtci`](https://docs.rs/rtci) — Core sans-I/O WebRTC peer connection engine
+//! - [`rtci-whip`](https://docs.rs/rtci-whip) — Framework-free WHIP / WHEP signaling
+//! - [`rtci-stream-driver`](https://docs.rs/rtci-stream-driver) — Shared-port `UfragMux` & `ShardPool`
+//! - [`rtci-rtp`](https://docs.rs/rtci-rtp) — RTP packet types and SVC descriptors
+//! - [rtci.dev](https://rtci.dev) — Documentation site and SFU architecture guide
 
 pub mod bwe;
 pub mod cascade;

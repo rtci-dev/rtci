@@ -3,13 +3,16 @@
 #![forbid(unsafe_code)]
 #![allow(dead_code)]
 
-//! DTLS 1.2 for the Sans-I/O WebRTC stack.
+//! DTLS 1.3 and 1.2 for the Sans-I/O WebRTC stack.
 //!
-//! An implementation of Datagram Transport Layer Security ([RFC 6347]) with the extensions
-//! WebRTC requires: DTLS-SRTP key export ([RFC 5764]), extended master secret
-//! ([RFC 7627]), and elliptic-curve cipher suites ([RFC 4492], [RFC 5289]). It secures the
-//! media and data-channel path: SRTP keying material comes out of the DTLS handshake, and
-//! SCTP data channels run over the DTLS association itself.
+//! An implementation of Datagram Transport Layer Security — both DTLS 1.3 ([RFC 9147],
+//! preferred by default) and DTLS 1.2 ([RFC 6347], fallback) — with the extensions WebRTC
+//! requires: DTLS-SRTP key export ([RFC 5764]), hybrid post-quantum key exchange
+//! (`X25519MLKEM768`, `SecP384r1MLKEM1024`, [RFC 10024]), extended master secret
+//! ([RFC 7627]), RFC 9266 channel binding, and elliptic-curve / FIPS 204 `ML-DSA-87`
+//! authentication ([RFC 4492], [RFC 5289]). It secures the media and data-channel path:
+//! SRTP keying material comes out of the DTLS handshake, and SCTP data channels run over
+//! the DTLS association itself.
 //!
 //! # Structure
 //!
@@ -71,15 +74,27 @@
 //! external PSK handshake, which has no certificate and authenticates by the key (RFC 8446
 //! section 4.2.11).
 //!
+//! # Cargo Feature Flags
+//!
+//! | Feature | Default | Description |
+//! | --- | --- | --- |
+//! | `crypto-ring` | **Yes** | Built-in `rtci-ring` + RustCrypto ML-KEM crypto provider |
+//! | `crypto-aws-lc-rs` | No | Built-in AWS-LC (`aws-lc-rs`) crypto provider |
+//! | `crypto-aws-lc-fips` | No | FIPS 140-3 validated module boundary via `aws-lc-fips-sys` |
+//! | `pem` | No | Compatibility no-op; PEM certificate import/export is always built |
+//!
 //! Most applications do not depend on this crate directly — the
 //! [`rtci`](https://docs.rs/rtci) crate drives it as one layer of the peer-connection
-//! pipeline.
+//! pipeline alongside [`rtci-crypto`](https://docs.rs/rtci-crypto) and
+//! [`rtci-srtp`](https://docs.rs/rtci-srtp). See [rtci.dev](https://rtci.dev) for guides.
 //!
+//! [RFC 9147]: https://datatracker.ietf.org/doc/html/rfc9147
 //! [RFC 6347]: https://datatracker.ietf.org/doc/html/rfc6347
 //! [RFC 5764]: https://datatracker.ietf.org/doc/html/rfc5764
 //! [RFC 7627]: https://datatracker.ietf.org/doc/html/rfc7627
 //! [RFC 4492]: https://datatracker.ietf.org/doc/html/rfc4492
 //! [RFC 5289]: https://datatracker.ietf.org/doc/html/rfc5289
+//! [RFC 10024]: https://datatracker.ietf.org/doc/html/rfc10024
 
 /// The crypto provider API.
 ///
@@ -103,7 +118,6 @@ pub mod client_certificate_type;
 /// The compression-methods field. DTLS in WebRTC always negotiates null compression.
 pub mod compression_methods;
 pub mod config;
-/// Connection state shared across the handshake and record layers.
 pub mod conn;
 /// Record content types: handshake, alert, change-cipher-spec and application data.
 pub mod content;
@@ -112,7 +126,6 @@ pub mod crypto;
 /// Elliptic curves and the key-exchange values exchanged over them.
 pub mod curve;
 pub(crate) mod dtls13;
-/// The Sans-I/O entry point: feed it datagrams, poll it for output and events.
 pub mod endpoint;
 /// Typed errors for DTLS protocol operations.
 pub mod error;

@@ -71,7 +71,7 @@
 //! msg.build(&[
 //!     Box::new(TransactionId::new()),
 //!     Box::new(BINDING_REQUEST),
-//!     Box::new(TextAttribute::new(ATTR_SOFTWARE, "webrtc-rs".to_owned())),
+//!     Box::new(TextAttribute::new(ATTR_SOFTWARE, "rtci".to_owned())),
 //! ])?;
 //!
 //! // `build` encodes as it goes, so `raw` is ready to send.
@@ -85,8 +85,18 @@
 //! # }
 //! ```
 //!
+//! # Cargo Feature Flags
+//!
+//! | Feature | Default | Description |
+//! | --- | --- | --- |
+//! | `crypto-ring` | **Yes** | Built-in `rtci-ring` crypto provider |
+//! | `crypto-aws-lc-rs` | No | Built-in AWS-LC (`aws-lc-rs`) crypto provider |
+//! | `crypto-aws-lc-fips` | No | FIPS 140-3 validated module boundary via `aws-lc-fips-sys` |
+//! | `bench` | No | Enables criterion benchmark helpers |
+//!
 //! Most applications do not depend on this crate directly — [`rtci-ice`] and
 //! [`rtci-turn`] build on it, and the [`rtci`](https://docs.rs/rtci) crate drives those.
+//! See [rtci.dev](https://rtci.dev) for guides.
 //!
 //! [RFC 8489]: https://datatracker.ietf.org/doc/html/rfc8489
 //! [RFC 5389]: https://datatracker.ietf.org/doc/html/rfc5389
@@ -108,18 +118,14 @@ pub use crypto;
 
 /// Socket-address helpers shared by the address attributes.
 pub mod addr;
-/// Transaction tracking: which requests are outstanding and when they time out.
 pub mod agent;
-/// The client side of 300 (Try Alternate): `ALTERNATE-SERVER` and the redirection-loop rule.
 pub mod alternate;
 pub mod attributes;
 /// Validation helpers for received messages and attributes.
 pub mod checks;
-/// A Sans-I/O STUN client for talking to a STUN server.
 pub mod client;
 /// Typed errors for STUN protocol operations.
 pub mod error;
-/// The `ERROR-CODE` attribute and the codes defined by STUN, TURN and ICE.
 pub mod error_code;
 /// The `FINGERPRINT` attribute, a CRC-32 over the message.
 pub mod fingerprint;
@@ -135,9 +141,7 @@ mod fuzz_regressions_test;
 pub mod integrity;
 #[cfg(kani)]
 mod kani_proofs;
-/// The client side of the long-term credential mechanism.
 pub mod long_term;
-/// The STUN message itself: header, attributes, and encoding.
 pub mod message;
 /// The nonce cookie and its STUN Security Feature bits.
 pub mod nonce_cookie;
@@ -148,7 +152,6 @@ pub mod password_algorithm;
 pub mod server;
 /// Text-valued attributes such as `USERNAME`, `REALM` and `SOFTWARE`.
 pub mod textattrs;
-/// The retransmission timer of RFC 8489 section 6.2, shared by every transaction layer.
 pub mod timer;
 /// The `UNKNOWN-ATTRIBUTES` attribute, listing attributes a server could not process.
 pub mod uattrs;
@@ -156,7 +159,6 @@ pub mod uattrs;
 pub mod uri;
 /// The `USERHASH` attribute.
 pub mod userhash;
-/// Checking a received message and reading only what its integrity covers.
 pub mod validated;
 /// The `XOR-MAPPED-ADDRESS` attribute, whose value is masked with the magic cookie.
 pub mod xoraddr;

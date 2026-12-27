@@ -42,9 +42,19 @@
 //! # }
 //! ```
 //!
+//! # Cargo Feature Flags
+//!
+//! | Feature | Default | Description |
+//! | --- | --- | --- |
+//! | `crypto-ring` | **Yes** | Built-in `rtci-ring` crypto provider |
+//! | `crypto-aws-lc-rs` | No | Built-in AWS-LC (`aws-lc-rs`) crypto provider |
+//! | `crypto-aws-lc-fips` | No | FIPS 140-3 validated module boundary via `aws-lc-fips-sys` |
+//!
 //! Most applications do not depend on this crate directly — the
 //! [`rtci`](https://docs.rs/rtci) crate drives the agent as one layer of the peer-connection
-//! pipeline.
+//! pipeline alongside [`rtci-stun`](https://docs.rs/rtci-stun),
+//! [`rtci-turn`](https://docs.rs/rtci-turn), and [`rtci-mdns`](https://docs.rs/rtci-mdns).
+//! See [rtci.dev](https://rtci.dev) for guides.
 //!
 //! [RFC 8445]: https://datatracker.ietf.org/doc/html/rfc8445
 //! [RFC 5245]: https://datatracker.ietf.org/doc/html/rfc5245
@@ -62,7 +72,6 @@ pub use crypto;
 pub mod agent;
 /// The ICE-specific STUN attributes carried in connectivity checks.
 pub mod attributes;
-/// Candidate types, priorities, and SDP `a=candidate` parsing.
 pub mod candidate;
 /// Typed errors returned by ICE agent, candidate, mDNS, and URL operations.
 pub mod error;
@@ -74,7 +83,6 @@ pub(crate) mod external_ip_mapper;
 pub mod fuzzing;
 /// mDNS candidate handling, which hides private addresses behind `.local` names.
 pub mod mdns;
-/// UDP/TCP over IPv4/IPv6, as a candidate's transport.
 pub mod network_type;
 /// Random ICE credentials and identifiers.
 pub mod rand;

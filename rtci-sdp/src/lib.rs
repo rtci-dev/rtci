@@ -97,7 +97,6 @@
 //! [RFC 8285]: https://datatracker.ietf.org/doc/html/rfc8285
 //! [RFC 9429]: https://datatracker.ietf.org/doc/html/rfc9429
 
-/// Typed, validated attributes, and the RFC 8859 multiplexing categories.
 pub mod attribute;
 /// Session and media descriptions — the `v=`/`m=` structure of an SDP document.
 pub mod description;
@@ -105,7 +104,6 @@ pub mod description;
 pub mod direction;
 /// Typed errors for SDP parsing and validation.
 pub mod error;
-/// `a=extmap` RTP header-extension declarations and the well-known extension URIs.
 pub mod extmap;
 /// The checks the fuzz targets in `fuzz/` run, shared with the replay test of
 /// `fuzz/regressions/`. Built with `cfg(fuzzing)` (cargo-fuzz) or for this crate's tests; not

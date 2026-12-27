@@ -2,13 +2,61 @@
 #![warn(missing_docs)]
 #![forbid(unsafe_code)]
 
-//! Deterministic virtual-time network simulator for WebRTC (`rtci`).
+//! Deterministic virtual-time network simulator for WebRTC ([`rtci`](https://docs.rs/rtci)).
 //!
-//! Provides pure-Rust impairment models (uniform & Gilbert-Elliott burst loss, L4S ECN-CE
-//! Active Queue Management, RFC 4787 NAT tables, firewall policies, time-varying bandwidth
-//! schedules, and RFC 7983 wire inspection) plus, under the opt-in `mock-runtime` feature,
-//! a full `SimNet` / `SimHost` virtual internet implementing
-//! `rtci_stream_driver::runtime::Runtime`.
+//! `rtci-simnet` models realistic internet paths — NATs, firewalls, Gilbert-Elliott burst
+//! loss, L4S ECN-CE active queue management, time-varying bandwidth schedules, clock drift,
+//! and mid-call interface roaming — in 100% pure Rust (`#![forbid(unsafe_code)]`) with zero
+//! real sockets and zero wall-clock nondeterminism.
+//!
+//! # Architecture & Modules
+//!
+//! - Top-level link & chaos types: [`LinkProfile`], [`ChaosConfig`], [`LinkStats`],
+//!   [`Wire`], [`Sent`], [`SentFate`], [`PacketTrace`], and [`Dropper`].
+//! - [`aqm`] — Gilbert-Elliott two-state Markov burst loss ([`aqm::BurstLoss`]) and
+//!   shallow-threshold L4S ECN-CE Active Queue Management ([`aqm::AqmConfig`],
+//!   [`aqm::AqmQueue`]).
+//! - [`nat`] — RFC 4787 NAT tables ([`nat::NatTable`], [`nat::NatType`]: endpoint-independent,
+//!   address-dependent, symmetric, with deterministic seeded port allocation and hairpinning)
+//!   and firewall rules ([`nat::FirewallRule`]).
+//! - Opt-in `net` module (feature `mock-runtime`): `SimNet`, `SimHost`, `run`, and
+//!   `run_seeded` implementing `rtci_stream_driver::runtime::Runtime` over virtual time.
+//!
+//! # Cargo Feature Flags
+//!
+//! | Feature | Default | Description |
+//! | --- | --- | --- |
+//! | `mock-runtime` | No | Full `SimNet` / `SimHost` virtual internet over `rtci-stream-driver`'s `MockRuntime` |
+//!
+//! # Quick Start
+//!
+//! Compose a constrained wireless link profile with L4S ECN marking, burst loss, and a
+//! symmetric NAT gateway (works with default pure-Rust features):
+//!
+//! ```
+//! use rtci_simnet::LinkProfile;
+//! use rtci_simnet::aqm::{AqmConfig, BurstLoss};
+//! use rtci_simnet::nat::{NatConfig, NatType};
+//! use std::net::IpAddr;
+//!
+//! let profile = LinkProfile::capped_300k()
+//!     .with_aqm(AqmConfig::l4s(300_000))
+//!     .with_nat(NatConfig::new(
+//!         NatType::Symmetric,
+//!         "198.51.100.10".parse::<IpAddr>().unwrap(),
+//!     ));
+//!
+//! assert_eq!(profile.rate_bps, Some(300_000));
+//! assert!(profile.aqm.is_some());
+//! assert!(profile.nat.is_some());
+//! let _burst = BurstLoss::wireless();
+//! ```
+//!
+//! # See Also
+//!
+//! - [`rtci`](https://docs.rs/rtci) — Core sans-I/O WebRTC peer connection engine
+//! - [`rtci-stream-driver`](https://docs.rs/rtci-stream-driver) — Reference socket driver & `MockRuntime`
+//! - [rtci.dev](https://rtci.dev) — Documentation site and testing guides
 
 pub mod aqm;
 pub mod nat;

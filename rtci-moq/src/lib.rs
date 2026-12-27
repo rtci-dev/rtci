@@ -29,11 +29,25 @@
 //!   bridge (`RtpToMoqPacketizer` and `MoqToRtpDepacketizer`) enabling direct fan-out of
 //!   `rtci` WebRTC / WHIP ingest streams over MoQ Transport.
 //!
+//! # Cargo Feature Flags
+//!
+//! | Feature | Default | Description |
+//! | --- | --- | --- |
+//! | `std` | **Yes** | Standard-library `Error` impls and `std` support; disable for `#![no_std]` + `alloc` |
+//! | `rtp` | **Yes** | WebRTC RTP <-> MoQ Object `bridge` (`RtpToMoqPacketizer`, `MoqToRtpDepacketizer`) |
+//!
 //! # Embedded `#![no_std]` + `alloc` Support
 //!
 //! Disable default features (`default-features = false`) to build the full MoQT varint codec,
 //! control/data wire framing, [`GroupCache`], and [`MoqRelay`] engine in `#![no_std]` + `alloc`
 //! environments (such as embedded microcontrollers and `wasm32-unknown-unknown`).
+//!
+//! # See Also
+//!
+//! - [`rtci`](https://docs.rs/rtci) — Core sans-I/O WebRTC peer connection engine
+//! - [`rtci-rtp`](https://docs.rs/rtci-rtp) — RTP packet types bridged by the `rtp` feature
+//! - [`rtci-terminal`](https://docs.rs/rtci-terminal) — Terminal Fabric UI fan-out over MoQ
+//! - [rtci.dev](https://rtci.dev) — Documentation site and guides
 //!
 //! # Quick Start
 //!

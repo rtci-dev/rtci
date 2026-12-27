@@ -30,10 +30,16 @@
 //!   arbitrarily segmented reads, an optional security layer (TLS) and back-pressure.
 //! * [`ifaces`] — local interface enumeration used during ICE candidate gathering.
 //!
-//! # Feature flags
+//! # Cargo Feature Flags
 //!
-//! `crypto`, `ifaces`, `marshal` and `replay` are all enabled by default; each gates the
-//! correspondingly named module so that dependents can compile only what they use.
+//! | Feature | Default | Description |
+//! | --- | --- | --- |
+//! | `ifaces` | **Yes** | Local network interface enumeration (`ifaces`) used during ICE gathering |
+//! | `marshal` | **Yes** | Wire-format [`marshal`] traits (`Marshal`, `Unmarshal`, `MarshalSize`) |
+//! | `replay` | **Yes** | Anti-replay sliding window (`replay_detector`) shared by DTLS and SRTP |
+//! | `deterministic` | No | Seeded thread-local randomness & clock (`random::Deterministic`) for deterministic tests — **never enable in production** |
+//!
+//! (Cryptography itself lives in the separate [`rtci-crypto`](https://docs.rs/rtci-crypto) crate.)
 //!
 //! # Example
 //!
@@ -83,11 +89,9 @@ pub mod random;
 pub mod serde;
 pub mod stream;
 pub mod tcp_framing;
-/// Conversions between monotonic, Unix and NTP time.
 pub mod time;
 pub(crate) mod transport;
 pub mod turn_framing;
-/// Small shared helpers: packet demultiplexing predicates and random-string generation.
 pub mod util;
 
 pub use transport::{

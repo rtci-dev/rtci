@@ -11,23 +11,66 @@
 //! credentials (an ICE restart) in `application/trickle-ice-sdpfrag` bodies ([RFC 8840]),
 //! guarded by entity-tags, and DELETEs it to hang up.
 //!
-//! This crate is the HTTP half and nothing else. It runs no server and makes no request: its
-//! types read an [`http::Request`] or [`http::Response`] and build the other, so any server
-//! framework (axum, hyper, actix, ...) or client (hyper, reqwest, ...) can carry them, and the
-//! WebRTC side is whichever engine the application uses.
+//! This crate is the HTTP half and nothing else (`#![forbid(unsafe_code)]`, zero server/client
+//! framework coupling, zero WebRTC engine coupling). Its types read an [`http::Request`] or
+//! [`http::Response`] and build the other, so any server framework (`axum`, `hyper`, `actix`,
+//! ...) or client (`hyper`, `reqwest`, ...) can carry them alongside [`rtci`](https://docs.rs/rtci)
+//! or any other WebRTC stack.
 //!
-//! * [`server::Endpoint`]: reads what a WHIP / WHEP endpoint or session receives
+//! # Architecture & Modules
+//!
+//! * [`server::Endpoint`] — Reads what a WHIP / WHEP endpoint or session receives
 //!   ([`server::ServerRequest`]), answers what it can answer alone (CORS preflight, `HEAD`
 //!   discovery, `GET`, wrong methods, wrong media types, a missing or refused bearer token) and
 //!   builds the responses the protocol defines (`201 Created` with `Location`, `ETag` and the ICE
 //!   server `Link`s; `204` for trickle; `200` with a new `ETag` for an ICE restart; `406` with a
 //!   WHEP counter-offer; `409` with `Retry-After`; `428` / `412` for the preconditions).
-//! * [`client::Client`] and [`client::Session`]: the requests a WHIP client or WHEP player
-//!   sends and what it reads from the responses (the session URL, its entity-tag, the ICE
-//!   servers, the extensions, a counter-offer, a redirect).
-//! * [`sdpfrag::SdpFrag`]: the `application/trickle-ice-sdpfrag` body, parsed and written.
-//! * [`link::IceServer`]: the `Link: <stun:...>; rel="ice-server"` header (RFC 9725 section 4.6).
-//! * [`etag`]: strong entity-tags and `If-Match` (RFC 9110 section 13.1.1).
+//! * [`client::Client`] and [`client::Session`] — Builds the requests a WHIP client or WHEP
+//!   player sends and parses responses (the session URL, its entity-tag, ICE servers,
+//!   extensions, counter-offers, and redirects).
+//! * [`sdpfrag::SdpFrag`] — Parses and writes `application/trickle-ice-sdpfrag` bodies.
+//! * [`link::IceServer`] — Parses and formats `Link: <stun:...>; rel="ice-server"` headers
+//!   (RFC 9725 section 4.6).
+//! * [`etag`] — Strong entity-tags and `If-Match` validation (RFC 9110 section 13.1.1).
+//!
+//! # Cargo Feature Flags
+//!
+//! This crate has no optional Cargo features; all server, client, `Link`, `ETag`, and
+//! `sdpfrag` helpers are compiled unconditionally.
+//!
+//! # Quick Start
+//!
+//! Parse an incoming WHIP `POST` offer and build the RFC 9725 `201 Created` response:
+//!
+//! ```
+//! use http::{Request, StatusCode, header};
+//! use rtci_whip::etag::EntityTag;
+//! use rtci_whip::server::{Endpoint, ServerRequest};
+//! use rtci_whip::{APPLICATION_SDP, Protocol};
+//!
+//! let endpoint = Endpoint::new(Protocol::Whip, "/whip", "/whip/session/");
+//! let req = Request::post("/whip")
+//!     .header(header::CONTENT_TYPE, APPLICATION_SDP)
+//!     .body("v=0\r\no=- 0 0 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\n")
+//!     .unwrap();
+//!
+//! match endpoint.parse(&req) {
+//!     Ok(ServerRequest::Offer { offer }) => {
+//!         assert!(offer.starts_with("v=0"));
+//!         let etag = EntityTag::new("rev-1").unwrap();
+//!         let resp = endpoint.created("sess-42", "v=0\r\n", Some(&etag));
+//!         assert_eq!(resp.status(), StatusCode::CREATED);
+//!         assert_eq!(resp.headers()[header::LOCATION], "/whip/session/sess-42");
+//!     }
+//!     other => panic!("unexpected parse result: {other:?}"),
+//! }
+//! ```
+//!
+//! # See Also
+//!
+//! - [`rtci`](https://docs.rs/rtci) — Core sans-I/O WebRTC peer connection engine
+//! - [`rtci-sfu`](https://docs.rs/rtci-sfu) — Sans-I/O SFU with built-in WHIP/WHEP adapter
+//! - [rtci.dev](https://rtci.dev) — Documentation site and guides
 //!
 //! [RFC 9725]: https://www.rfc-editor.org/rfc/rfc9725
 //! [draft-ietf-wish-whep-05]: https://datatracker.ietf.org/doc/draft-ietf-wish-whep/05/

@@ -1,13 +1,10 @@
-/// Reads H.264/H.265 Annex B byte streams into NAL units.
 pub mod h26x_reader;
 /// Writes H.264/H.265 Annex B byte streams.
 pub mod h26x_writer;
 
-/// Reads IVF files, the simple container used for VP8, VP9 and AV1.
 pub mod ivf_reader;
 /// Writes IVF files.
 pub mod ivf_writer;
-/// Reads Ogg files carrying Opus audio.
 pub mod ogg_reader;
 /// Writes Ogg files carrying Opus audio.
 pub mod ogg_writer;
