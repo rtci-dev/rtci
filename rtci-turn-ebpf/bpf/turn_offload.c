@@ -113,11 +113,6 @@ static long (*bpf_spin_unlock)(struct bpf_spin_lock *lock) =
 #define MAX_REFILL_DT_NS 4000000000ULL
 #define DEFAULT_MIN_BURST_BYTES 1500ULL
 
-/* Route event kinds for `record_route_event`. */
-#define ROUTE_EVT_C2P 0U
-#define ROUTE_EVT_P2C 1U
-#define ROUTE_EVT_DROP 2U
-
 /*
  * ABI structs shared with `rtci-turn-ebpf/src/abi.rs`.
  *
@@ -474,12 +469,10 @@ TURN_INLINE void make_route_key_v6_p2c(struct route_key *out,
 }
 
 /*
- * Updates per-route `ROUTE_STATS` (lazily creating the per-CPU entry if user
- * space has not pre-populated it) and, on policer drop, increments global
- * `POLICER_STATS`.
+ * Looks up (or lazily inserts a zeroed entry into) per-CPU `ROUTE_STATS`.
  */
-TURN_NOINLINE void record_route_event(const struct route_key *rkey,
-                                      __u64 now_ns, __u32 kind, __u64 bytes)
+TURN_INLINE struct route_stats *
+lookup_or_create_route_stats(const struct route_key *rkey)
 {
     struct route_stats *rs = bpf_map_lookup_elem(&ROUTE_STATS, rkey);
     if (!rs) {
@@ -487,26 +480,53 @@ TURN_NOINLINE void record_route_event(const struct route_key *rkey,
         bpf_map_update_elem(&ROUTE_STATS, rkey, &zero, BPF_NOEXIST);
         rs = bpf_map_lookup_elem(&ROUTE_STATS, rkey);
     }
+    return rs;
+}
+
+/*
+ * Updates per-route `ROUTE_STATS` with fixed compile-time struct offsets.
+ *
+ * Kept as three dedicated `TURN_NOINLINE` helpers (rather than a single
+ * branch-dispatched helper) so LLVM never hoists field offsets into variable
+ * pointer arithmetic (`r3 += r1`), which the Linux BPF verifier rejects under
+ * least-privilege `CAP_BPF` (without `CAP_SYS_ADMIN`) Spectre v1 hardening.
+ */
+TURN_NOINLINE void record_route_c2p(const struct route_key *rkey,
+                                    __u64 now_ns, __u64 bytes)
+{
+    struct route_stats *rs = lookup_or_create_route_stats(rkey);
     if (rs) {
-        if (kind == ROUTE_EVT_C2P) {
-            rs->c2p_packets++;
-            rs->c2p_bytes += bytes;
-        } else if (kind == ROUTE_EVT_P2C) {
-            rs->p2c_packets++;
-            rs->p2c_bytes += bytes;
-        } else {
-            rs->policer_drops++;
-        }
+        rs->c2p_packets++;
+        rs->c2p_bytes += bytes;
+        rs->last_seen_ns = now_ns;
+    }
+}
+
+TURN_NOINLINE void record_route_p2c(const struct route_key *rkey,
+                                    __u64 now_ns, __u64 bytes)
+{
+    struct route_stats *rs = lookup_or_create_route_stats(rkey);
+    if (rs) {
+        rs->p2c_packets++;
+        rs->p2c_bytes += bytes;
+        rs->last_seen_ns = now_ns;
+    }
+}
+
+TURN_NOINLINE void record_route_drop(const struct route_key *rkey,
+                                     __u64 now_ns, __u64 bytes)
+{
+    struct route_stats *rs = lookup_or_create_route_stats(rkey);
+    if (rs) {
+        rs->policer_drops++;
         rs->last_seen_ns = now_ns;
     }
 
-    if (kind == ROUTE_EVT_DROP) {
-        __u32 idx = 0;
-        struct policer_stats *ps = bpf_map_lookup_elem(&POLICER_STATS, &idx);
-        if (ps) {
-            ps->dropped_packets++;
-            ps->dropped_bytes += bytes;
-        }
+    __u32 idx = 0;
+    struct policer_stats *ps = bpf_map_lookup_elem(&POLICER_STATS, &idx);
+    if (ps) {
+        ps->dropped_packets++;
+        ps->dropped_bytes += bytes;
     }
 }
 
@@ -870,8 +890,7 @@ TURN_NOINLINE int handle_xdp_v4(struct xdp_md *ctx)
                 struct route_key rkey;
                 make_route_key_v4(&rkey, &c2p_key);
                 if (!policer_check_and_consume(&rkey, now_ns, new_ip_len_host)) {
-                    record_route_event(&rkey, now_ns, ROUTE_EVT_DROP,
-                                       new_ip_len_host);
+                    record_route_drop(&rkey, now_ns, new_ip_len_host);
                     return XDP_DROP;
                 }
 
@@ -945,7 +964,7 @@ TURN_NOINLINE int handle_xdp_v4(struct xdp_md *ctx)
                     stats->c2p_packets++;
                     stats->c2p_bytes += chan_len;
                 }
-                record_route_event(&rkey, now_ns, ROUTE_EVT_C2P, chan_len);
+                record_route_c2p(&rkey, now_ns, chan_len);
 
                 if (l2.out_ifindex == ctx->ingress_ifindex)
                     return XDP_TX;
@@ -985,7 +1004,7 @@ TURN_NOINLINE int handle_xdp_v4(struct xdp_md *ctx)
         struct route_key rkey;
         make_route_key_v4_p2c(&rkey, p2c);
         if (!policer_check_and_consume(&rkey, now_ns, new_ip_len_host)) {
-            record_route_event(&rkey, now_ns, ROUTE_EVT_DROP, new_ip_len_host);
+            record_route_drop(&rkey, now_ns, new_ip_len_host);
             return XDP_DROP;
         }
 
@@ -1063,7 +1082,7 @@ TURN_NOINLINE int handle_xdp_v4(struct xdp_md *ctx)
             stats->p2c_packets++;
             stats->p2c_bytes += payload_len;
         }
-        record_route_event(&rkey, now_ns, ROUTE_EVT_P2C, payload_len);
+        record_route_p2c(&rkey, now_ns, payload_len);
 
         if (l2.out_ifindex == ctx->ingress_ifindex)
             return XDP_TX;
@@ -1163,8 +1182,7 @@ TURN_NOINLINE int handle_xdp_v6(struct xdp_md *ctx)
                 struct route_key rkey;
                 make_route_key_v6(&rkey, &c2p_key);
                 if (!policer_check_and_consume(&rkey, now_ns, ip6_wire_len)) {
-                    record_route_event(&rkey, now_ns, ROUTE_EVT_DROP,
-                                       ip6_wire_len);
+                    record_route_drop(&rkey, now_ns, ip6_wire_len);
                     return XDP_DROP;
                 }
 
@@ -1234,7 +1252,7 @@ TURN_NOINLINE int handle_xdp_v6(struct xdp_md *ctx)
                     stats->c2p_packets++;
                     stats->c2p_bytes += chan_len;
                 }
-                record_route_event(&rkey, now_ns, ROUTE_EVT_C2P, chan_len);
+                record_route_c2p(&rkey, now_ns, chan_len);
 
                 if (l2.out_ifindex == ctx->ingress_ifindex)
                     return XDP_TX;
@@ -1274,7 +1292,7 @@ TURN_NOINLINE int handle_xdp_v6(struct xdp_md *ctx)
         struct route_key rkey;
         make_route_key_v6_p2c(&rkey, p2c);
         if (!policer_check_and_consume(&rkey, now_ns, fib_tot_len)) {
-            record_route_event(&rkey, now_ns, ROUTE_EVT_DROP, fib_tot_len);
+            record_route_drop(&rkey, now_ns, fib_tot_len);
             return XDP_DROP;
         }
 
@@ -1348,7 +1366,7 @@ TURN_NOINLINE int handle_xdp_v6(struct xdp_md *ctx)
             stats->p2c_packets++;
             stats->p2c_bytes += payload_len;
         }
-        record_route_event(&rkey, now_ns, ROUTE_EVT_P2C, payload_len);
+        record_route_p2c(&rkey, now_ns, payload_len);
 
         if (l2.out_ifindex == ctx->ingress_ifindex)
             return XDP_TX;
@@ -1550,8 +1568,7 @@ TURN_NOINLINE int handle_tc_v4(struct __sk_buff *skb)
                 struct route_key rkey;
                 make_route_key_v4(&rkey, &c2p_key);
                 if (!policer_check_and_consume(&rkey, now_ns, new_ip_len_host)) {
-                    record_route_event(&rkey, now_ns, ROUTE_EVT_DROP,
-                                       new_ip_len_host);
+                    record_route_drop(&rkey, now_ns, new_ip_len_host);
                     return TC_ACT_SHOT;
                 }
 
@@ -1625,7 +1642,7 @@ TURN_NOINLINE int handle_tc_v4(struct __sk_buff *skb)
                     stats->c2p_packets++;
                     stats->c2p_bytes += chan_len;
                 }
-                record_route_event(&rkey, now_ns, ROUTE_EVT_C2P, chan_len);
+                record_route_c2p(&rkey, now_ns, chan_len);
 
                 return bpf_redirect(l2.out_ifindex, 0);
             }
@@ -1663,7 +1680,7 @@ TURN_NOINLINE int handle_tc_v4(struct __sk_buff *skb)
         struct route_key rkey;
         make_route_key_v4_p2c(&rkey, p2c);
         if (!policer_check_and_consume(&rkey, now_ns, new_ip_len_host)) {
-            record_route_event(&rkey, now_ns, ROUTE_EVT_DROP, new_ip_len_host);
+            record_route_drop(&rkey, now_ns, new_ip_len_host);
             return TC_ACT_SHOT;
         }
 
@@ -1741,7 +1758,7 @@ TURN_NOINLINE int handle_tc_v4(struct __sk_buff *skb)
             stats->p2c_packets++;
             stats->p2c_bytes += payload_len;
         }
-        record_route_event(&rkey, now_ns, ROUTE_EVT_P2C, payload_len);
+        record_route_p2c(&rkey, now_ns, payload_len);
 
         return bpf_redirect(l2.out_ifindex, 0);
     }
@@ -1837,8 +1854,7 @@ TURN_NOINLINE int handle_tc_v6(struct __sk_buff *skb)
                 struct route_key rkey;
                 make_route_key_v6(&rkey, &c2p_key);
                 if (!policer_check_and_consume(&rkey, now_ns, ip6_wire_len)) {
-                    record_route_event(&rkey, now_ns, ROUTE_EVT_DROP,
-                                       ip6_wire_len);
+                    record_route_drop(&rkey, now_ns, ip6_wire_len);
                     return TC_ACT_SHOT;
                 }
 
@@ -1908,7 +1924,7 @@ TURN_NOINLINE int handle_tc_v6(struct __sk_buff *skb)
                     stats->c2p_packets++;
                     stats->c2p_bytes += chan_len;
                 }
-                record_route_event(&rkey, now_ns, ROUTE_EVT_C2P, chan_len);
+                record_route_c2p(&rkey, now_ns, chan_len);
 
                 return bpf_redirect(l2.out_ifindex, 0);
             }
@@ -1946,7 +1962,7 @@ TURN_NOINLINE int handle_tc_v6(struct __sk_buff *skb)
         struct route_key rkey;
         make_route_key_v6_p2c(&rkey, p2c);
         if (!policer_check_and_consume(&rkey, now_ns, fib_tot_len)) {
-            record_route_event(&rkey, now_ns, ROUTE_EVT_DROP, fib_tot_len);
+            record_route_drop(&rkey, now_ns, fib_tot_len);
             return TC_ACT_SHOT;
         }
 
@@ -2020,7 +2036,7 @@ TURN_NOINLINE int handle_tc_v6(struct __sk_buff *skb)
             stats->p2c_packets++;
             stats->p2c_bytes += payload_len;
         }
-        record_route_event(&rkey, now_ns, ROUTE_EVT_P2C, payload_len);
+        record_route_p2c(&rkey, now_ns, payload_len);
 
         return bpf_redirect(l2.out_ifindex, 0);
     }

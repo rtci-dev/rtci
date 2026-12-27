@@ -2057,13 +2057,28 @@ fn channel_data_fast_path_matches_standard_relay() {
             .is_none()
     );
 
-    // When max_bps > 0, channel_route disables bypass so bandwidth limits stay enforced.
+    // When max_bps > 0, channel_route disables bypass so legacy unpoliced drivers stay
+    // enforced, while channel_route_policed returns the active route alongside max_bps
+    // (bytes/sec) for kernel eBPF offload drivers with in-kernel RATE_LIMITS policing.
     let mut limited_cfg = config();
     limited_cfg.max_bps = 1000;
     let mut hl = Harness::new(limited_cfg);
     let _ = hl.allocate();
     assert!(is_success(&hl.bind(0x4000, peer()), METHOD_CHANNEL_BIND));
     assert!(hl.server.channel_route(hl.now, hl.tuple, 0x4000).is_none());
+    let (policed_relay, policed_peer, policed_until, policed_bps) = hl
+        .server
+        .channel_route_policed(hl.now, hl.tuple, 0x4000)
+        .expect("channel_route_policed returns route when max_bps > 0");
+    assert_eq!(policed_peer, peer());
+    assert_eq!(policed_bps, 1000);
+    assert!(policed_until > hl.now);
+    assert!(
+        hl.server
+            .channel_route_policed(policed_until + Duration::from_secs(1), hl.tuple, 0x4000)
+            .is_none()
+    );
+    let _ = policed_relay;
 }
 
 #[test]
