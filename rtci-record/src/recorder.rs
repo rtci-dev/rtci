@@ -889,6 +889,25 @@ fn ms_to_ticks(ms: u64, clock_rate: u32) -> Result<u64> {
     u64::try_from(ticks).map_err(|_| RecordError::TimestampOverflow)
 }
 
+/// Validates that a segment filename `prefix` is a single normal path component without path
+/// separators, traversal segments (`..`), or NUL bytes.
+fn validate_segment_prefix(prefix: &str) -> Result<()> {
+    if prefix.is_empty() || prefix.contains('/') || prefix.contains('\\') || prefix.contains('\0') {
+        return Err(RecordError::Io(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "segment prefix must be a non-empty single filename component",
+        )));
+    }
+    let mut comps = Path::new(prefix).components();
+    match (comps.next(), comps.next()) {
+        (Some(std::path::Component::Normal(_)), None) => Ok(()),
+        _ => Err(RecordError::Io(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "segment prefix must be a single normal filename component",
+        ))),
+    }
+}
+
 /// Helper sink that writes numbered [`RecordedSegment`] files atomically to a local directory.
 ///
 /// Writes go to a sibling `.tmp` file, call [`File::sync_all`], close the handle, and
@@ -907,6 +926,16 @@ impl FileSegmentSink {
             dir: dir.into(),
             prefix: prefix.into(),
         }
+    }
+
+    /// Validates that this sink's filename prefix is safe against path traversal.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`RecordError::Io`] (`InvalidInput`) if the prefix is empty, contains `/`, `\`,
+    /// `..`, NUL, or is not a single normal filename component.
+    pub fn validate_prefix(&self) -> Result<()> {
+        validate_segment_prefix(&self.prefix)
     }
 
     /// Returns the output directory path.
@@ -932,9 +961,10 @@ impl FileSegmentSink {
     ///
     /// # Errors
     ///
-    /// Returns [`RecordError::Io`] on filesystem failure (cleaning up any leftover `.tmp`
-    /// file on write/sync failure).
+    /// Returns [`RecordError::Io`] if the prefix fails path-traversal validation or on
+    /// filesystem failure (cleaning up any leftover `.tmp` file on write/sync failure).
     pub fn write_segment(&self, segment: &RecordedSegment) -> Result<PathBuf> {
+        self.validate_prefix()?;
         fs::create_dir_all(&self.dir)?;
         let path = self.segment_path(segment);
         atomic_write_file(&path, &segment.data)?;
@@ -983,6 +1013,16 @@ impl CrashSafeFileSink {
     #[must_use]
     pub fn prefix(&self) -> &str {
         &self.prefix
+    }
+
+    /// Validates that this sink's filename prefix is safe against path traversal.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`RecordError::Io`] (`InvalidInput`) if the prefix is empty, contains `/`, `\`,
+    /// `..`, NUL, or is not a single normal filename component.
+    pub fn validate_prefix(&self) -> Result<()> {
+        validate_segment_prefix(&self.prefix)
     }
 
     /// Returns `true` if `sync_data()` is issued after every flushed cluster/fragment.
@@ -1257,6 +1297,7 @@ impl StreamingRecorder {
     /// Validates tracks, codecs, and RTP clock rates immediately without creating any
     /// empty segment files on disk.
     pub fn new(config: RecorderConfig, sink: CrashSafeFileSink) -> Result<Self> {
+        sink.validate_prefix()?;
         let sync = build_timeline_sync(&config)?;
         validate_muxer_config(&config)?;
 
@@ -2096,14 +2137,22 @@ fn atomic_rename(from: &Path, to: &Path) -> io::Result<()> {
 }
 
 fn sync_parent_dir(dir: &Path) -> io::Result<()> {
-    #[cfg(unix)]
+    #[cfg(all(unix, not(miri)))]
     {
         if !dir.as_os_str().is_empty() {
             let d = File::open(dir)?;
-            d.sync_all()?;
+            if let Err(err) = d.sync_all()
+                && !matches!(
+                    err.kind(),
+                    io::ErrorKind::InvalidInput | io::ErrorKind::Unsupported
+                )
+                && err.raw_os_error() != Some(9)
+            {
+                return Err(err);
+            }
         }
     }
-    #[cfg(not(unix))]
+    #[cfg(not(all(unix, not(miri))))]
     {
         let _ = dir;
     }

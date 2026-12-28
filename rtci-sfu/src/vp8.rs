@@ -66,18 +66,25 @@ impl Vp8Ids {
     }
 
     /// Writes `picture_id` (in the width the descriptor has) and `tl0_pic_idx` where this
-    /// descriptor has them; a field it lacks is left alone.
+    /// descriptor has them; a field it lacks (or whose offset is out of bounds for `payload`)
+    /// is safely left alone without panicking.
     pub fn write(&self, payload: &mut [u8], picture_id: u16, tl0_pic_idx: u8) {
         if let Some((_, fifteen)) = self.picture_id {
             if fifteen {
-                payload[self.picture_id_at] = 0x80 | ((picture_id >> 8) as u8 & 0x7f);
-                payload[self.picture_id_at + 1] = picture_id as u8;
-            } else {
-                payload[self.picture_id_at] = picture_id as u8 & 0x7f;
+                if let Some(end) = self.picture_id_at.checked_add(2)
+                    && end <= payload.len()
+                {
+                    payload[self.picture_id_at] = 0x80 | ((picture_id >> 8) as u8 & 0x7f);
+                    payload[self.picture_id_at + 1] = picture_id as u8;
+                }
+            } else if let Some(slot) = payload.get_mut(self.picture_id_at) {
+                *slot = picture_id as u8 & 0x7f;
             }
         }
-        if self.tl0_pic_idx.is_some() {
-            payload[self.tl0_at] = tl0_pic_idx;
+        if self.tl0_pic_idx.is_some()
+            && let Some(slot) = payload.get_mut(self.tl0_at)
+        {
+            *slot = tl0_pic_idx;
         }
     }
 }

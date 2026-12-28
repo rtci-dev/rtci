@@ -34,6 +34,10 @@ pub const ATSC_USER_DATA_TYPE_CC_DATA: u8 = 0x03;
 /// H.264 / H.265 SEI payloadType for `user_data_registered_itu_t_t35`.
 const SEI_TYPE_USER_DATA_REGISTERED_ITU_T_T35: u32 = 4;
 
+/// Maximum JSON container nesting depth permitted when skipping unknown fields in
+/// [`CaptionMessage::from_json`], preventing recursive stack overflow DoS.
+const MAX_JSON_DEPTH: usize = 32;
+
 // ============================================================================
 // 1. WebVTT Encoder & Decoder
 // ============================================================================
@@ -695,13 +699,18 @@ fn parse_cea_from_sei_rbsp(rbsp: &[u8]) -> Result<Vec<CeaCcTriplet>> {
         }
         let payload_type = read_sei_ff_uint(rbsp, &mut pos)?;
         let payload_size = read_sei_ff_uint(rbsp, &mut pos)? as usize;
-        if pos + payload_size > rbsp.len() {
+        let end = pos
+            .checked_add(payload_size)
+            .ok_or(RecordError::InvalidCaptionFormat(
+                "SEI payloadSize overflow",
+            ))?;
+        if end > rbsp.len() {
             return Err(RecordError::InvalidCaptionFormat(
                 "SEI payloadSize exceeds NALU RBSP length",
             ));
         }
-        let payload = &rbsp[pos..pos + payload_size];
-        pos += payload_size;
+        let payload = &rbsp[pos..end];
+        pos = end;
 
         if payload_type == SEI_TYPE_USER_DATA_REGISTERED_ITU_T_T35
             && payload.len() >= 10
@@ -933,7 +942,7 @@ impl CaptionMessage {
                         }
                     }
                     "is_final" => is_final = Some(p.parse_bool()?),
-                    _ => p.skip_value()?,
+                    _ => p.skip_value(0)?,
                 }
 
                 p.skip_ws();
@@ -1187,7 +1196,12 @@ impl<'a> JsonParser<'a> {
             .map_err(|_| RecordError::InvalidCaptionFormat("invalid hex digits in \\uXXXX"))
     }
 
-    fn skip_value(&mut self) -> Result<()> {
+    fn skip_value(&mut self, depth: usize) -> Result<()> {
+        if depth >= MAX_JSON_DEPTH {
+            return Err(RecordError::InvalidCaptionFormat(
+                "JSON nesting depth exceeds maximum",
+            ));
+        }
         self.skip_ws();
         match self.peek() {
             Some(b'"') => {
@@ -1206,7 +1220,7 @@ impl<'a> JsonParser<'a> {
                     let _ = self.parse_string()?;
                     self.skip_ws();
                     self.expect_byte(b':')?;
-                    self.skip_value()?;
+                    self.skip_value(depth + 1)?;
                     self.skip_ws();
                     match self.peek() {
                         Some(b',') => self.pos += 1,
@@ -1230,7 +1244,7 @@ impl<'a> JsonParser<'a> {
                     return Ok(());
                 }
                 loop {
-                    self.skip_value()?;
+                    self.skip_value(depth + 1)?;
                     self.skip_ws();
                     match self.peek() {
                         Some(b',') => self.pos += 1,

@@ -22,4 +22,5 @@ shared = { workspace = true, default-features = false, features = ["marshal"] }
 base64.workspace = true
 bytes.workspace = true
 memchr.workspace = true
+rand.workspace = true
 thiserror.workspace = true

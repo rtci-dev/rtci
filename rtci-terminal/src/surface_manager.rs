@@ -235,6 +235,14 @@ impl SurfaceManager {
         self.surfaces.values()
     }
 
+    /// Returns `true` if `surface_id` is currently mounted on `terminal_id`.
+    #[must_use]
+    pub fn is_mounted_on(&self, surface_id: &SurfaceId, terminal_id: &TerminalId) -> bool {
+        self.mounts
+            .get(surface_id)
+            .is_some_and(|set| set.contains(terminal_id))
+    }
+
     /// Returns all terminals currently mounting `surface_id` in deterministic order.
     #[must_use]
     pub fn mounted_terminals(&self, surface_id: &SurfaceId) -> Vec<TerminalId> {

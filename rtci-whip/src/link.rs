@@ -45,6 +45,16 @@ impl IceServer {
     /// The `Link` field value: `<url>; rel="ice-server"`, then `username` and `credential` when
     /// set. RFC 9725 names only `credential-type`'s default (a password), so it is not written.
     pub fn link_value(&self) -> String {
+        self.to_link().value()
+    }
+
+    /// Validated `Link` field value, returning `None` if `url` or parameter values contain
+    /// forbidden `Link` injection characters (`>`, `;`, `,`, whitespace, or control chars).
+    pub fn try_link_value(&self) -> Option<String> {
+        self.to_link().try_value()
+    }
+
+    fn to_link(&self) -> Link {
         let mut out = Link {
             target: self.url.clone(),
             params: vec![("rel".to_owned(), crate::ICE_SERVER_REL.to_owned())],
@@ -56,7 +66,7 @@ impl IceServer {
             out.params
                 .push(("credential".to_owned(), credential.clone()));
         }
-        out.value()
+        out
     }
 
     /// The ICE servers among `links`: those whose `rel` is `ice-server`.
@@ -108,12 +118,73 @@ impl Link {
         })
     }
 
-    /// The field value: `<target>; name="value"...`. A value is quoted, with `"` and `\`
-    /// escaped (RFC 9110 section 5.6.4).
-    pub fn value(&self) -> String {
+    /// Returns `true` if `target` is safe to serialize inside a `Link` header `<...>` target:
+    /// non-empty and free of `<`, `>`, `;`, `,`, whitespace, and control characters.
+    pub fn is_valid_target(target: &str) -> bool {
+        !target.is_empty()
+            && !target.bytes().any(|b| {
+                matches!(b, b'<' | b'>' | b';' | b',')
+                    || b.is_ascii_whitespace()
+                    || b < 0x20
+                    || b == 0x7F
+            })
+    }
+
+    /// Validated `Link` header field value: returns `None` if `self.target` contains forbidden
+    /// target characters (`<`, `>`, `;`, `,`, whitespace, or control chars) or if any parameter
+    /// name/value contains control characters or invalid token characters.
+    pub fn try_value(&self) -> Option<String> {
+        if !Self::is_valid_target(&self.target) {
+            return None;
+        }
         let mut out = format!("<{}>", self.target);
         for (name, value) in &self.params {
+            if name.is_empty()
+                || name.bytes().any(|b| {
+                    matches!(b, b';' | b',' | b'=' | b'"' | b'<' | b'>')
+                        || b.is_ascii_whitespace()
+                        || b < 0x20
+                        || b == 0x7F
+                })
+            {
+                return None;
+            }
+            if value.bytes().any(|b| b < 0x20 || b == 0x7F) {
+                return None;
+            }
             let escaped = value.replace('\\', "\\\\").replace('"', "\\\"");
+            out.push_str(&format!("; {name}=\"{escaped}\""));
+        }
+        Some(out)
+    }
+
+    /// The field value: `<target>; name="value"...`. A value is quoted, with `"` and `\`
+    /// escaped (RFC 9110 section 5.6.4). Forbidden target characters (`<`, `>`, `;`, `,`,
+    /// whitespace, and control characters) are stripped to prevent `Link` header injection;
+    /// prefer [`Self::try_value`] to reject invalid targets explicitly.
+    pub fn value(&self) -> String {
+        let sanitized_target: String = self
+            .target
+            .chars()
+            .filter(|&c| {
+                let cp = c as u32;
+                !matches!(c, '<' | '>' | ';' | ',')
+                    && !c.is_ascii_whitespace()
+                    && cp >= 0x20
+                    && cp != 0x7F
+            })
+            .collect();
+        let mut out = format!("<{sanitized_target}>");
+        for (name, value) in &self.params {
+            let escaped = value
+                .chars()
+                .filter(|&c| {
+                    let cp = c as u32;
+                    cp >= 0x20 && cp != 0x7F
+                })
+                .collect::<String>()
+                .replace('\\', "\\\\")
+                .replace('"', "\\\"");
             out.push_str(&format!("; {name}=\"{escaped}\""));
         }
         out
@@ -146,6 +217,15 @@ impl Link {
         let rest = text.strip_prefix('<')?;
         let end = rest.find('>')?;
         let target = rest[..end].trim().to_owned();
+        // Reject empty targets or targets containing angle brackets, semicolons, whitespace,
+        // or control characters.
+        if target.is_empty()
+            || target.bytes().any(|b| {
+                matches!(b, b'<' | b'>' | b';') || b.is_ascii_whitespace() || b < 0x20 || b == 0x7F
+            })
+        {
+            return None;
+        }
         let mut params = vec![];
         for param in split_outside(&rest[end + 1..], ';') {
             let param = param.trim();

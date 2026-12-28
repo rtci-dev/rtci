@@ -151,4 +151,11 @@ pub enum MoqError {
     /// Invalid RTP<->MoQ bridge header or frame payload.
     #[error("invalid RTP bridge payload: {0}")]
     InvalidBridgePayload(&'static str),
+
+    /// Relay reached its maximum number of distinct cached tracks (`RelayConfig::max_tracks`).
+    #[error("relay track cache limit reached (max_tracks = {max_tracks})")]
+    TrackLimitExceeded {
+        /// Configured upper bound on distinct cached tracks.
+        max_tracks: usize,
+    },
 }

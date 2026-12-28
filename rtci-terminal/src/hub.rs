@@ -324,11 +324,12 @@ impl TerminalHub {
                 terminal_id,
                 capabilities,
             } => {
-                let effective_id = if terminal_id.as_str().is_empty() {
-                    from.clone()
-                } else {
-                    terminal_id
-                };
+                // Strictly bind Hello identity to the authenticated transport peer `from`:
+                // reject any attempt to claim another terminal's ID.
+                if !terminal_id.as_str().is_empty() && terminal_id != *from {
+                    return Err(TerminalError::InsufficientTrust);
+                }
+                let effective_id = from.clone();
                 let room_id = capabilities.room_id.clone();
                 let session = TerminalSession {
                     id: effective_id.clone(),
@@ -350,22 +351,14 @@ impl TerminalHub {
                         terminal_id: effective_id.clone(),
                     },
                     HubOutput::SendControl {
-                        terminal_id: effective_id,
+                        terminal_id: effective_id.clone(),
                         message: ControlMessage::Welcome {
-                            terminal_id: from.clone(),
+                            terminal_id: effective_id,
                             trust_tier: tier,
                             channel_binding_hex: channel_binding.map(encode_hex_32),
                         },
                     },
                 ];
-                // Ensure Welcome carries the registered terminal_id.
-                if let Some(HubOutput::SendControl {
-                    terminal_id: target,
-                    message: ControlMessage::Welcome { terminal_id, .. },
-                }) = out.get_mut(1)
-                {
-                    *terminal_id = target.clone();
-                }
                 self.push_terminal_list_broadcast(&mut out);
                 Ok(out)
             }
@@ -376,6 +369,12 @@ impl TerminalHub {
             } => {
                 if !self.sessions.contains_key(from) {
                     return Err(TerminalError::UnknownTerminal(from.clone()));
+                }
+                let is_mounted = self.surfaces.is_mounted_on(&surface_id, from);
+                let has_elevated_trust =
+                    self.trust.effective_tier(now, from)? >= TrustTier::ContinuousPresence;
+                if !is_mounted && !has_elevated_trust {
+                    return Err(TerminalError::InsufficientTrust);
                 }
                 self.handoff_surface(&surface_id, Some(from), &to_terminal, mode)
             }

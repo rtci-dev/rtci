@@ -64,6 +64,16 @@ const MAX_NAK_EXPANDED_SEQS: usize = 2048;
 /// Maximum out-of-order data packets buffered while waiting for a missing sequence number.
 const MAX_REORDER_PACKETS: usize = 1024;
 
+/// Maximum missing sequence numbers retained in `loss_list`.
+const MAX_LOSS_LIST: usize = 8192;
+
+/// Maximum sequence numbers packed into a single outbound `SRT_CTRL_NAK` datagram so each
+/// NAK packet stays safely below standard 1500-byte Ethernet MTU.
+const MAX_OUTBOUND_NAK_SEQS_PER_PACKET: usize = 256;
+
+/// Maximum outbound `SRT_CTRL_NAK` datagrams emitted per gap or timeout tick.
+const MAX_OUTBOUND_NAK_PACKETS_PER_TICK: usize = 8;
+
 /// SRT version advertised in `SRT_CMD_HSRSP` (`1.5.0`).
 const SRT_LOCAL_VERSION: u32 = 0x0001_0500;
 
@@ -575,6 +585,8 @@ impl SrtIngestPhase {
 pub struct SrtIngest {
     phase: SrtIngestPhase,
     local_socket_id: u32,
+    syn_cookie_key: [u8; 16],
+    syn_cookie_nonce: u64,
     crypto_policy: CryptoPolicy,
     nak_on_gap: bool,
     tsbpd_latency_us: Option<u64>,
@@ -593,11 +605,15 @@ impl Default for SrtIngest {
 impl SrtIngest {
     /// Creates a new SRT ingest receiver in the [`SrtState::Listening`] state.
     pub fn new() -> Self {
+        let syn_cookie_key: [u8; 16] = rand::random();
+        let syn_cookie_nonce: u64 = rand::random();
         Self {
             phase: SrtIngestPhase::Listening {
-                syn_cookie: 0xC00B_1E55,
+                syn_cookie: compute_syn_cookie(&syn_cookie_key, 0, syn_cookie_nonce),
             },
             local_socket_id: 0x5352_5401,
+            syn_cookie_key,
+            syn_cookie_nonce,
             crypto_policy: CryptoPolicy::Plaintext,
             nak_on_gap: false,
             tsbpd_latency_us: None,
@@ -789,8 +805,15 @@ impl SrtIngest {
     }
 
     fn handle_control(&mut self, ctrl: SrtControlPacket) -> Result<()> {
+        if ctrl.control_type == SRT_CTRL_HANDSHAKE {
+            return self.handle_handshake(&ctrl);
+        }
+        // Validate destination socket ID on all post-handshake control packets so spoofed
+        // off-path packets (SHUTDOWN, DROPREQ, ACK, KEEPALIVE, NAK) cannot affect the session.
+        if ctrl.dest_socket_id != self.local_socket_id {
+            return Ok(());
+        }
         match ctrl.control_type {
-            SRT_CTRL_HANDSHAKE => self.handle_handshake(&ctrl),
             SRT_CTRL_KEEPALIVE => {
                 if let Some(peer_id) = self.peer_socket_id() {
                     let resp = SrtPacket::Control(SrtControlPacket {
@@ -943,8 +966,14 @@ impl SrtIngest {
                         version: hs.version,
                     });
                 }
-                // Mix peer socket ID into cookie deterministically for validation.
-                let syn_cookie = hs.srt_socket_id.wrapping_mul(0x9E37_79B1) ^ 0xA5A5_5A5A;
+                // Compute a keyed SipHash-2-4 SYN cookie using a per-instance random secret key
+                // over `(srt_socket_id, epoch/nonce)`.
+                self.syn_cookie_nonce = self.syn_cookie_nonce.wrapping_add(1);
+                let syn_cookie = compute_syn_cookie(
+                    &self.syn_cookie_key,
+                    hs.srt_socket_id,
+                    self.syn_cookie_nonce,
+                );
 
                 let resp_hs = SrtHandshake {
                     version: 5,
@@ -1149,11 +1178,16 @@ impl SrtIngest {
             });
         };
 
+        // Validate destination socket ID on all post-handshake data packets.
+        if data.dest_socket_id != self.local_socket_id {
+            return Ok(());
+        }
+
         let seq = data.sequence_number & SEQ_MASK;
         let payload = match (crypto, data.encryption != 0) {
             (CryptoMode::Encrypted(cipher), true) => {
                 let mut plain = data.payload.to_vec();
-                cipher.apply_ctr(seq, &mut plain);
+                cipher.apply_ctr_with_key_flag(data.encryption, seq, &mut plain)?;
                 Bytes::from(plain)
             }
             (CryptoMode::Plaintext, true) => {
@@ -1189,6 +1223,9 @@ impl SrtIngest {
         if let Some(mut s) = gap_start {
             let gap_len = seq_distance(s, seq).clamp(0, MAX_REORDER_PACKETS as i32) as usize;
             for _ in 0..gap_len {
+                if conn.loss_list.len() >= MAX_LOSS_LIST {
+                    break;
+                }
                 if conn.loss_list.insert(s) {
                     newly_lost.push(s);
                 }
@@ -1371,15 +1408,93 @@ fn enqueue_nak_for(
     if seqs.is_empty() {
         return;
     }
-    let nak = SrtPacket::Control(SrtControlPacket {
-        control_type: SRT_CTRL_NAK,
-        subtype: 0,
-        type_specific_info: 0,
-        timestamp,
-        dest_socket_id: peer_id,
-        cif: encode_nak_loss_list(seqs),
-    });
-    transmit_queue.push_back(nak.serialize());
+    for chunk in seqs
+        .chunks(MAX_OUTBOUND_NAK_SEQS_PER_PACKET)
+        .take(MAX_OUTBOUND_NAK_PACKETS_PER_TICK)
+    {
+        let nak = SrtPacket::Control(SrtControlPacket {
+            control_type: SRT_CTRL_NAK,
+            subtype: 0,
+            type_specific_info: 0,
+            timestamp,
+            dest_socket_id: peer_id,
+            cif: encode_nak_loss_list(chunk),
+        });
+        transmit_queue.push_back(nak.serialize());
+    }
+}
+
+/// Computes a non-zero 32-bit keyed SipHash-2-4 SYN cookie from a per-instance 128-bit secret
+/// key over `(srt_socket_id, nonce)`.
+fn compute_syn_cookie(key: &[u8; 16], srt_socket_id: u32, nonce: u64) -> u32 {
+    let mut msg = [0u8; 12];
+    msg[..4].copy_from_slice(&srt_socket_id.to_be_bytes());
+    msg[4..12].copy_from_slice(&nonce.to_be_bytes());
+    let h = siphash24(key, &msg);
+    let cookie = (h as u32) ^ ((h >> 32) as u32);
+    if cookie == 0 { 1 } else { cookie }
+}
+
+/// Pure-Rust SipHash-2-4 keyed PRF (Aumasson & Bernstein).
+fn siphash24(key: &[u8; 16], data: &[u8]) -> u64 {
+    let k0 = u64::from_le_bytes([
+        key[0], key[1], key[2], key[3], key[4], key[5], key[6], key[7],
+    ]);
+    let k1 = u64::from_le_bytes([
+        key[8], key[9], key[10], key[11], key[12], key[13], key[14], key[15],
+    ]);
+    let mut v0 = 0x736f_6d65_7073_6575u64 ^ k0;
+    let mut v1 = 0x646f_7261_6e64_6f6du64 ^ k1;
+    let mut v2 = 0x6c79_6765_6e65_7261u64 ^ k0;
+    let mut v3 = 0x7465_6462_7974_6573u64 ^ k1;
+
+    let sipround = |v0: &mut u64, v1: &mut u64, v2: &mut u64, v3: &mut u64| {
+        *v0 = v0.wrapping_add(*v1);
+        *v1 = v1.rotate_left(13) ^ *v0;
+        *v0 = v0.rotate_left(32);
+        *v2 = v2.wrapping_add(*v3);
+        *v3 = v3.rotate_left(16) ^ *v2;
+        *v0 = v0.wrapping_add(*v3);
+        *v3 = v3.rotate_left(21) ^ *v0;
+        *v2 = v2.wrapping_add(*v1);
+        *v1 = v1.rotate_left(17) ^ *v2;
+        *v2 = v2.rotate_left(32);
+    };
+
+    let full_blocks = data.len() / 8;
+    for i in 0..full_blocks {
+        let base = i * 8;
+        let m = u64::from_le_bytes([
+            data[base],
+            data[base + 1],
+            data[base + 2],
+            data[base + 3],
+            data[base + 4],
+            data[base + 5],
+            data[base + 6],
+            data[base + 7],
+        ]);
+        v3 ^= m;
+        sipround(&mut v0, &mut v1, &mut v2, &mut v3);
+        sipround(&mut v0, &mut v1, &mut v2, &mut v3);
+        v0 ^= m;
+    }
+
+    let mut last = ((data.len() & 0xff) as u64) << 56;
+    let rem = &data[full_blocks * 8..];
+    for (i, &b) in rem.iter().enumerate() {
+        last |= u64::from(b) << (8 * i);
+    }
+    v3 ^= last;
+    sipround(&mut v0, &mut v1, &mut v2, &mut v3);
+    sipround(&mut v0, &mut v1, &mut v2, &mut v3);
+    v0 ^= last;
+
+    v2 ^= 0xff;
+    for _ in 0..4 {
+        sipround(&mut v0, &mut v1, &mut v2, &mut v3);
+    }
+    v0 ^ v1 ^ v2 ^ v3
 }
 
 fn enqueue_ack(

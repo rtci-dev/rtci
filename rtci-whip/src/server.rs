@@ -45,10 +45,10 @@ use http::{HeaderValue, Method, Request, Response, StatusCode, header};
 
 use crate::etag::{EntityTag, IfMatch};
 use crate::link::{IceServer, Link};
-use crate::sdpfrag::SdpFrag;
+use crate::sdpfrag::{MAX_SDPFRAG_BYTES, SdpFrag};
 use crate::{
-    APPLICATION_SDP, APPLICATION_TRICKLE_ICE_SDPFRAG, Protocol, WHEP_PROFILE_URN, has_content_type,
-    looks_like_sdp,
+    APPLICATION_SDP, APPLICATION_TRICKLE_ICE_SDPFRAG, MAX_SDP_BYTES, Protocol, WHEP_PROFILE_URN,
+    has_content_type, looks_like_sdp,
 };
 
 /// Decides whether a bearer token may use the endpoint (RFC 9725 section 4.7.1, RFC 6750
@@ -281,6 +281,9 @@ impl Endpoint {
             if !has_content_type(request.headers(), APPLICATION_SDP) {
                 return Err(self.status(StatusCode::UNSUPPORTED_MEDIA_TYPE));
             }
+            if body.len() > MAX_SDP_BYTES {
+                return Err(self.status(StatusCode::PAYLOAD_TOO_LARGE));
+            }
             let Some(offer) = looks_like_sdp(body) else {
                 return Err(self.status(StatusCode::BAD_REQUEST));
             };
@@ -296,6 +299,9 @@ impl Endpoint {
             return Err(self.not_allowed("OPTIONS, GET, HEAD, PATCH, DELETE"));
         }
         if has_content_type(request.headers(), APPLICATION_TRICKLE_ICE_SDPFRAG) {
+            if body.len() > MAX_SDPFRAG_BYTES {
+                return Err(self.status(StatusCode::PAYLOAD_TOO_LARGE));
+            }
             let Ok(fragment) = SdpFrag::parse(body) else {
                 return Err(self.status(StatusCode::BAD_REQUEST));
             };
@@ -306,6 +312,9 @@ impl Endpoint {
             });
         }
         if self.protocol == Protocol::Whep && has_content_type(request.headers(), APPLICATION_SDP) {
+            if body.len() > MAX_SDP_BYTES {
+                return Err(self.status(StatusCode::PAYLOAD_TOO_LARGE));
+            }
             let Some(answer) = looks_like_sdp(body) else {
                 return Err(self.status(StatusCode::BAD_REQUEST));
             };
@@ -473,7 +482,7 @@ impl Endpoint {
     }
 
     fn problem(&self, status: StatusCode, reason: &str) -> Response<Bytes> {
-        let detail = reason.replace('\\', "\\\\").replace('"', "\\\"");
+        let detail = escape_json_string(reason);
         let body = format!(
             "{{\"type\":\"about:blank\",\"title\":\"{}\",\"detail\":\"{detail}\"}}",
             status.canonical_reason().unwrap_or("")
@@ -507,12 +516,16 @@ impl Endpoint {
             headers.insert(header::ETAG, value);
         }
         for server in &self.ice_servers {
-            if let Ok(value) = HeaderValue::from_str(&server.link_value()) {
+            if let Some(link) = server.try_link_value()
+                && let Ok(value) = HeaderValue::from_str(&link)
+            {
                 headers.append(header::LINK, value);
             }
         }
         for extension in &self.extensions {
-            if let Ok(value) = HeaderValue::from_str(&extension.value()) {
+            if let Some(link) = extension.try_value()
+                && let Ok(value) = HeaderValue::from_str(&link)
+            {
                 headers.append(header::LINK, value);
             }
         }
@@ -568,6 +581,29 @@ impl Endpoint {
             ),
         );
     }
+}
+
+/// Escapes a string for embedding inside a JSON string literal per RFC 8259 §7,
+/// including all ASCII control characters (`< 0x20`).
+fn escape_json_string(s: &str) -> String {
+    use std::fmt::Write as _;
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\u{08}' => out.push_str("\\b"),
+            '\u{0C}' => out.push_str("\\f"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => {
+                let _ = write!(out, "\\u{:04x}", c as u32);
+            }
+            c => out.push(c),
+        }
+    }
+    out
 }
 
 /// The token of an `Authorization: Bearer <token>` field (the scheme without case, RFC 9110

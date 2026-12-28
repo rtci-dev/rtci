@@ -23,18 +23,46 @@ pub struct SfuHttp {
     whep: Endpoint,
 }
 
+/// Compares two byte slices in constant time without short-circuiting on mismatched bytes.
+pub(crate) fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    let max_len = a.len().max(b.len());
+    let mut diff: usize = a.len() ^ b.len();
+    for i in 0..max_len {
+        let x = a.get(i).copied().unwrap_or(0);
+        let y = b.get(i).copied().unwrap_or(0);
+        diff |= usize::from(x ^ y);
+    }
+    std::hint::black_box(diff) == 0
+}
+
 impl SfuHttp {
     /// The two endpoints, with the ICE servers they give clients and the bearer token they ask
-    /// for (none: open).
+    /// for (none: open). Tokens are verified in constant time.
     pub fn new(ice_servers: Vec<IceServer>, token: Option<String>) -> Self {
+        Self::with_tokens(ice_servers, token.clone(), token)
+    }
+
+    /// The two endpoints with separate bearer tokens for WHIP publishing (`publish_token`) and
+    /// WHEP subscribing (`subscribe_token`). Passing `None` leaves the corresponding endpoint
+    /// open; tokens are verified in constant time.
+    pub fn with_tokens(
+        ice_servers: Vec<IceServer>,
+        publish_token: Option<String>,
+        subscribe_token: Option<String>,
+    ) -> Self {
         let mut whip = Endpoint::new(Protocol::Whip, "/whip", "/whip/session/")
             .with_ice_servers(ice_servers.clone());
         let mut whep =
             Endpoint::new(Protocol::Whep, "/whep", "/whep/session/").with_ice_servers(ice_servers);
-        if let Some(token) = token {
-            let t = token.clone();
-            whip = whip.with_bearer_auth(move |given| given == t);
-            whep = whep.with_bearer_auth(move |given| given == token);
+        if let Some(token) = publish_token {
+            whip = whip.with_bearer_auth(move |given| {
+                constant_time_eq(given.as_bytes(), token.as_bytes())
+            });
+        }
+        if let Some(token) = subscribe_token {
+            whep = whep.with_bearer_auth(move |given| {
+                constant_time_eq(given.as_bytes(), token.as_bytes())
+            });
         }
         Self { whip, whep }
     }

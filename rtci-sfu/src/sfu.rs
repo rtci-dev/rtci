@@ -480,6 +480,17 @@ impl std::fmt::Debug for Sfu {
     }
 }
 
+/// Generates an unpredictable 128-bit lowercase hexadecimal identifier.
+fn random_hex_128() -> String {
+    use std::fmt::Write as _;
+    let bytes: [u8; 16] = rand::random();
+    let mut out = String::with_capacity(32);
+    for b in bytes {
+        let _ = write!(out, "{b:02x}");
+    }
+    out
+}
+
 /// The value of the first `a=<name>:` line of an SDP description.
 pub fn sdp_attribute<'a>(sdp: &'a str, name: &str) -> Option<&'a str> {
     sdp.lines().find_map(|l| {
@@ -749,16 +760,18 @@ impl Sfu {
             .local_description()
             .map(|d| d.sdp)
             .ok_or_else(|| SfuError::BadOffer("no answer".to_owned()))?;
-        let id = format!(
-            "{}{}",
-            if role == Role::Publisher { "p" } else { "s" },
-            self.next_id
-        );
+        let prefix = if role == Role::Publisher { "p" } else { "s" };
+        let id = loop {
+            let candidate = format!("{prefix}-{}", random_hex_128());
+            if !self.peers.contains_key(&candidate) {
+                break candidate;
+            }
+        };
         self.next_id += 1;
         for ufrag in pc.ice_username_fragments() {
             self.mux.register(&ufrag, id.clone());
         }
-        let etag = EntityTag::new(format!("{id}-1")).expect("an entity-tag");
+        let etag = EntityTag::new(random_hex_128()).expect("hex string is a valid entity-tag");
         self.peers.insert(
             id.clone(),
             Peer {
