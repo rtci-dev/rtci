@@ -11,7 +11,8 @@ the released sections below stay byte for byte what their tags have
 definitions at the end of the file belong to the upstream entries under "Upstream changes
 merged"; the first definition of a label is the one that counts. -->
 
-[Unreleased]: https://github.com/rtci-dev/rtci/compare/v1.6.0...HEAD
+[Unreleased]: https://github.com/rtci-dev/rtci/compare/v1.6.1...HEAD
+[1.6.1]: https://github.com/rtci-dev/rtci/compare/v1.6.0...v1.6.1
 [1.6.0]: https://github.com/rtci-dev/rtci/compare/v1.5.2...v1.6.0
 [1.5.2]: https://github.com/rtci-dev/rtci/compare/v1.5.1...v1.5.2
 [1.5.1]: https://github.com/rtci-dev/rtci/compare/v1.5.0...v1.5.1
@@ -60,6 +61,16 @@ merged"; the first definition of a label is the one that counts. -->
 [0.21.1+brainwires.1]: https://github.com/rtci-dev/rtci/releases/tag/v0.21.1+brainwires.1
 
 ## [Unreleased]
+
+## [1.6.1] - 2026-12-28
+
+Bug-fix and security-hardening patch release across all 31 published crates under Semantic Versioning 2.0.0 (100% backwards compatible with `1.6.0`, `1.5.x`, `1.4.x`, `1.3.x`, `1.2.x`, `1.1.x`, and `1.0.x`).
+
+### Fixed
+- **VideoToolbox unsolicited 30-frame IDR storms (`rtci-video`):** Replaced `kVTCompressionPropertyKey_MaxKeyFrameInterval = 0` (which caused Apple Silicon real-time hardware encoders to inject an unsolicited ~180 KB IDR keyframe every `ExpectedFrameRate` frames, stalling WebRTC pacers every 3 s) with `MaxKeyFrameInterval = 7200` and `MaxKeyFrameIntervalDuration = 240.0` (matching Chromium/libwebrtc) so keyframes are driven cleanly by explicit `ForceKeyFrame` requests, with a 90-frame macOS regression test.
+- **GCC application-limited (ALR) overuse collapse on bursty screen shares (`rtci-interceptor`):** Guarded `RateController` delay-based backoff (`RateController::update_with_alr`) when the sender is application-limited (`sent < 0.65 * target` with healthy delivery `received >= 0.5 * sent`) and no probe measurement is active, so an idle-to-screen-change jitter spike backs off gently from `target` (`0.85 * target`) without collapsing to `0.85 * R_hat` or poisoning the AIMD convergence band into slow additive climb.
+- **Socket read-loop shutdown & error backoff (`rtci-stream-driver`, `#245`):** Exited `read_loop` cleanly on fatal/closed socket errors (`BrokenPipe`, `EBADF`, `WSAENOTSOCK`) and added bounded exponential backoff on repeated transient errors.
+- **Historical RTC CVE hardening & permanent 52-test regression suite (`#243`, `#244`):** Hardened DTLS, ICE, STUN, TURN, SCTP, SRTP, RTP, RTCP, SDP, media, ingest, MoQ, record, WHIP, SFU, terminal, and C-FFI parsers against historical WebRTC/RTC CVE classes with 52 permanent regression tests.
 
 ## [1.6.0] - 2026-12-27
 

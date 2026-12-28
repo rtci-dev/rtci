@@ -708,7 +708,17 @@ impl BandwidthEstimator for Gcc {
             usage = Usage::Over;
         }
         self.usage = usage;
-        let delay_target = self.delay_control.update(now, usage, received);
+        let sent = self.sent_rate.rate_bits_per_second(now);
+        let in_alr = sent.is_some_and(|s| s < APPLICATION_LIMITED_SHARE * self.target);
+        // Only guard delay-based backoff when the sender intentionally sent well below
+        // target *and* at least half of what it sent actually arrived (distinguishing an
+        // idle/screen-share sender from a real path collapse where sent is high or delivery
+        // collapsed).
+        let alr_delay_guard =
+            in_alr && received.is_some_and(|r| sent.is_some_and(|s| r >= 0.5 * s));
+        let delay_target =
+            self.delay_control
+                .update_with_alr(now, usage, received, alr_delay_guard);
 
         // Loss: a fraction over this batch. A packet that arrived marked ECN-CE counts as one
         // that did not: "a CE mark is a congestion signal" (RFC 8888 section 7 with RFC 6679
@@ -719,17 +729,11 @@ impl BandwidthEstimator for Gcc {
         }
         // libwebrtc's order (`GoogCcNetworkController::OnTransportPacketsFeedback`): the
         // acknowledged rate first, then the feedback with the delay-based estimate.
-        if self.loss_v2.is_some() {
-            let in_alr = self
-                .sent_rate
-                .rate_bits_per_second(now)
-                .is_some_and(|sent| sent < APPLICATION_LIMITED_SHARE * self.target);
-            if let Some(v2) = self.loss_v2.as_mut() {
-                if let Some(received) = received {
-                    v2.set_acknowledged_bitrate(received);
-                }
-                v2.update(reports, delay_target, in_alr);
+        if let Some(v2) = self.loss_v2.as_mut() {
+            if let Some(received) = received {
+                v2.set_acknowledged_bitrate(received);
             }
+            v2.update(reports, delay_target, in_alr);
         }
         let loss_target = self.loss_bound();
         log::debug!(
@@ -779,9 +783,7 @@ impl BandwidthEstimator for Gcc {
     /// A packet that no per-packet feedback will report: the flow is not paused, and its
     /// feedback is not awaited.
     fn on_unreported_packet_sent(&mut self, now: Instant, size: usize) {
-        if self.loss_v2.is_some() {
-            self.sent_rate.add(now, size);
-        }
+        self.sent_rate.add(now, size);
         if let Some(last) = self.last_sent {
             self.resume_after(now.saturating_duration_since(last));
         }

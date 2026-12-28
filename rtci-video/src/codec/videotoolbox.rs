@@ -555,6 +555,7 @@ mod mac {
         kVTCompressionPropertyKey_AverageBitRate: CFStringRef,
         kVTCompressionPropertyKey_ExpectedFrameRate: CFStringRef,
         kVTCompressionPropertyKey_MaxKeyFrameInterval: CFStringRef,
+        kVTCompressionPropertyKey_MaxKeyFrameIntervalDuration: Option<CFStringRef>,
         kVTCompressionPropertyKey_ProfileLevel: CFStringRef,
         kVTProfileLevel_H264_ConstrainedBaseline_AutoLevel: Option<CFStringRef>,
         kVTProfileLevel_H264_Baseline_AutoLevel: CFStringRef,
@@ -823,6 +824,10 @@ mod mac {
                         &vt,
                         b"kVTCompressionPropertyKey_MaxKeyFrameInterval\0",
                     )?,
+                    kVTCompressionPropertyKey_MaxKeyFrameIntervalDuration: cf_const_opt(
+                        &vt,
+                        b"kVTCompressionPropertyKey_MaxKeyFrameIntervalDuration\0",
+                    ),
                     kVTCompressionPropertyKey_ProfileLevel: cf_const(
                         &vt,
                         b"kVTCompressionPropertyKey_ProfileLevel\0",
@@ -1422,12 +1427,22 @@ mod mac {
                     }
                     VideoToolboxCodec::Av1 => None,
                 };
-                let kf_zero = cf_i32(api, 0);
+                // Avoid setting MaxKeyFrameInterval = 0: on Apple Silicon VideoToolbox
+                // real-time encoders, `0` ("no limit") lets the hardware pick its own
+                // default GOP (~ExpectedFrameRate = 30 frames), injecting unsolicited
+                // large IDR bursts every 30 frames that stall WebRTC pacers and spike
+                // jitter. Match Chromium/libwebrtc (`RTCVideoEncoderH264.mm`: 7200 frames
+                // / 240 s) so keyframes are driven by explicit `ForceKeyFrame` requests.
+                let kf_max = cf_i32(api, 7200);
                 let _ = (api.VTSessionSetProperty)(
                     session,
                     api.kVTCompressionPropertyKey_MaxKeyFrameInterval,
-                    kf_zero.ptr,
+                    kf_max.ptr,
                 );
+                if let Some(dur_key) = api.kVTCompressionPropertyKey_MaxKeyFrameIntervalDuration {
+                    let kf_dur = cf_f64(api, 240.0);
+                    let _ = (api.VTSessionSetProperty)(session, dur_key, kf_dur.ptr);
+                }
                 if let (Some(quality), Some(key)) =
                     (cfg.quality, api.kVTCompressionPropertyKey_Quality)
                     && quality.is_finite()
@@ -3420,6 +3435,41 @@ mod tests {
         assert!(
             q10 > 32.0,
             "expected 10-bit HEVC P010 PSNR > 32 dB, got {q10:.1} dB"
+        );
+    }
+
+    /// Regression test: `MaxKeyFrameInterval = 0` caused Apple Silicon VideoToolbox
+    /// real-time H.264/HEVC encoders to inject an unsolicited IDR keyframe every 30 frames
+    /// (`ExpectedFrameRate`), stalling WebRTC pacers every 3 seconds. Setting
+    /// `MaxKeyFrameInterval = 7200` / `MaxKeyFrameIntervalDuration = 240.0` (matching
+    /// Chromium/libwebrtc) ensures 90 consecutive non-forced frames contain zero unsolicited
+    /// keyframes.
+    #[test]
+    fn videotoolbox_h264_bgra_no_unsolicited_keyframes_across_90_frames() {
+        let (w, h) = (640u32, 360u32);
+        let stride = (w * 4) as usize;
+        let cfg = VideoToolboxEncoderConfig::new(VideoToolboxCodec::H264, w, h, 30, 1_500_000)
+            .with_input_format(VideoToolboxInputFormat::Bgra)
+            .with_h264_profile(VideoToolboxH264Profile::ConstrainedBaseline)
+            .with_prioritize_encoding_speed_over_quality(true);
+
+        let mut enc = VideoToolboxEncoder::with_config(cfg).expect("create VT H.264 encoder");
+        let mut unsolicited_kfs = Vec::new();
+        for idx in 0..90u32 {
+            let (bgra, _) = synthetic_text_grid_bgra(w, h, idx);
+            let encoded = enc
+                .encode_bgra(&bgra, stride, idx == 0)
+                .expect("encode BGRA")
+                .expect("frame emitted");
+            if idx == 0 {
+                assert!(encoded.keyframe, "frame 0 must be keyframe");
+            } else if encoded.keyframe {
+                unsolicited_kfs.push(idx);
+            }
+        }
+        assert!(
+            unsolicited_kfs.is_empty(),
+            "VideoToolbox emitted unsolicited keyframes at frame indices {unsolicited_kfs:?}"
         );
     }
 }
