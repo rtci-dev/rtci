@@ -153,18 +153,18 @@ impl Chunk for ChunkInit {
 
         let mut params = vec![];
         let mut offset = CHUNK_HEADER_SIZE + INIT_CHUNK_MIN_LENGTH;
-        let mut remaining = raw.len() as isize - offset as isize;
-        // `>=` (not `>`): a trailing zero-length parameter such as
-        // ForwardTsnSupported is exactly INIT_OPTIONAL_VAR_HEADER_LENGTH bytes.
-        while remaining >= INIT_OPTIONAL_VAR_HEADER_LENGTH as isize
-            && offset < CHUNK_HEADER_SIZE + header.value_length()
-        {
-            let p = build_param(&raw.slice(offset..CHUNK_HEADER_SIZE + header.value_length()))?;
-            let p_len = PARAM_HEADER_LENGTH + p.value_length();
-            let len_plus_padding = p_len + get_padding_size(p_len);
+        let chunk_end = CHUNK_HEADER_SIZE + header.value_length();
+        while offset < chunk_end {
+            let slice = raw.slice(offset..chunk_end);
+            let param_header = ParamHeader::unmarshal(&slice)?;
+            let wire_len = PARAM_HEADER_LENGTH + param_header.value_length();
+            let p = build_param(&slice.slice(..wire_len))?;
+            if p.value_length() != param_header.value_length() {
+                return Err(Error::ErrChunkTypeInitUnmarshalFailed);
+            }
+            let len_plus_padding = wire_len + get_padding_size(wire_len);
             params.push(p);
-            offset += len_plus_padding;
-            remaining -= len_plus_padding as isize;
+            offset = offset.saturating_add(len_plus_padding);
         }
 
         Ok(ChunkInit {

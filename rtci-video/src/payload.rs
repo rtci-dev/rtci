@@ -142,10 +142,16 @@ pub fn h264_has_idr(payload: &[u8]) -> bool {
             let mut i = 1;
             while i + 2 < payload.len() {
                 let size = usize::from(u16::from_be_bytes([payload[i], payload[i + 1]]));
+                let Some(next) = i.checked_add(2).and_then(|v| v.checked_add(size)) else {
+                    return false;
+                };
+                if size == 0 || next > payload.len() {
+                    return false;
+                }
                 if payload[i + 2] & 0x1f == 5 {
                     return true;
                 }
-                i += 2 + size;
+                i = next;
             }
             false
         }
@@ -169,10 +175,16 @@ pub fn h265_has_irap(payload: &[u8]) -> bool {
             let mut i = 2;
             while i + 2 < payload.len() {
                 let size = usize::from(u16::from_be_bytes([payload[i], payload[i + 1]]));
+                let Some(next) = i.checked_add(2).and_then(|v| v.checked_add(size)) else {
+                    return false;
+                };
+                if size < 2 || next > payload.len() {
+                    return false;
+                }
                 if irap((payload[i + 2] >> 1) & 0x3f) {
                     return true;
                 }
-                i += 2 + size;
+                i = next;
             }
             false
         }
@@ -237,6 +249,10 @@ mod tests {
         // FU-A start of an IDR, and a middle fragment of one.
         assert!(h264_has_idr(&[0x7c, 0x85, 0x01]));
         assert!(!h264_has_idr(&[0x7c, 0x05, 0x01]));
+        // Malformed STAP-A with 0-length entry followed by bytes whose MSB looks like IDR (0x05)
+        // or truncated entry whose size exceeds payload length must return false.
+        assert!(!h264_has_idr(&[0x18, 0x00, 0x00, 0x05, 0x88]));
+        assert!(!h264_has_idr(&[0x18, 0x00, 0x10, 0x65, 0x88]));
     }
 
     #[test]
@@ -260,6 +276,10 @@ mod tests {
         // FU (49) start of an IDR_N_LP (20).
         assert!(h265_has_irap(&[49 << 1, 1, 0x80 | 20, 0xaa]));
         assert!(!h265_has_irap(&[49 << 1, 1, 20, 0xaa]));
+        // Malformed H.265 AP with 0-length, 1-byte, or truncated entry must return false.
+        assert!(!h265_has_irap(&[48 << 1, 1, 0x00, 0x00, 19 << 1, 1]));
+        assert!(!h265_has_irap(&[48 << 1, 1, 0x00, 0x01, 19 << 1, 1]));
+        assert!(!h265_has_irap(&[48 << 1, 1, 0x00, 0x20, 19 << 1, 1]));
     }
 
     #[test]

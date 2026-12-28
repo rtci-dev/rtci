@@ -2460,11 +2460,12 @@ impl DTLSConnInner {
         // Any other old-epoch record is plaintext that can only be forged or stale: acting on it
         // (an alert, or our fatal alert answering bad ApplicationData, ChangeCipherSpec or an
         // undecodable record) would let anyone spoofing the peer's address tear down the
-        // association without keys. So it is silently discarded [RFC6347 Section-4.1.2.7].
-        // Before the handshake completes, old epochs must be accepted [RFC6347 Section-4.1].
+        // association without keys. Even before the handshake finishes, once the peer has moved
+        // past epoch 0 (`remote_epoch > 0`), plaintext epoch-0 alerts are unauthenticated and
+        // must be discarded silently [RFC6347 Section-4.1.2.7].
         if h.epoch < epoch
-            && self.is_handshake_completed()
-            && h.content_type != ContentType::Handshake
+            && ((self.is_handshake_completed() && h.content_type != ContentType::Handshake)
+                || h.content_type == ContentType::Alert)
         {
             debug!(
                 "{}: discarded {:?} record from old epoch {} (current: {}, seq: {})",
@@ -2920,6 +2921,17 @@ impl DTLSConnInner {
         match r.content {
             Content::Alert(a) => {
                 debug!("{}: <- {}", srv_cli_str(self.is_client), a);
+                // Defense in depth: once the peer has moved to a protected epoch
+                // (`remote_epoch > 0`), unauthenticated epoch-0 alerts are silently discarded
+                // [RFC6347 Section-4.1.2.7].
+                if h.epoch == 0 && epoch > 0 {
+                    debug!(
+                        "{}: discarded unauthenticated epoch-0 alert while remote_epoch is {}",
+                        srv_cli_str(self.is_client),
+                        epoch,
+                    );
+                    return (false, None, None);
+                }
                 // An alert is never answered with the same alert. Echoing it let two endpoints
                 // bounce one alert between them for as long as both associations lived. The one
                 // reply is the close_notify that answers the peer's own [RFC5246 Section 7.2.1].

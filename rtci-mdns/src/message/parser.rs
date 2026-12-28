@@ -60,8 +60,18 @@ impl<'a> Parser<'a> {
     fn resource(&mut self, sec: Section) -> Result<Resource> {
         let header = self.resource_header(sec)?;
         self.res_header_valid = false;
+        let expected_end = self
+            .off
+            .checked_add(header.length as usize)
+            .ok_or(Error::ErrResourceLen)?;
+        if expected_end > self.msg.len() {
+            return Err(Error::ErrResourceLen);
+        }
         let (body, off) =
             unpack_resource_body(header.typ, self.msg, self.off, header.length as usize)?;
+        if off != expected_end {
+            return Err(Error::ErrResourceLen);
+        }
         self.off = off;
         self.index += 1;
         Ok(Resource {
@@ -333,13 +343,23 @@ impl<'a> Parser<'a> {
         if !self.res_header_valid {
             return Err(Error::ErrNotStarted);
         }
-        let (rb, _off) = unpack_resource_body(
+        let expected_end = self
+            .off
+            .checked_add(self.res_header.length as usize)
+            .ok_or(Error::ErrResourceLen)?;
+        if expected_end > self.msg.len() {
+            return Err(Error::ErrResourceLen);
+        }
+        let (rb, off) = unpack_resource_body(
             self.res_header.typ,
             self.msg,
             self.off,
             self.res_header.length as usize,
         )?;
-        self.off += self.res_header.length as usize;
+        if off != expected_end {
+            return Err(Error::ErrResourceLen);
+        }
+        self.off = expected_end;
         self.res_header_valid = false;
         self.index += 1;
         Ok(rb)

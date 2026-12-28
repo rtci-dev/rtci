@@ -136,13 +136,24 @@ fn obu_spans(data: &[u8]) -> Result<Vec<(usize, u8)>> {
     while offset < data.len() {
         let header = data[offset];
         let header_size = if obu_has_extension(header) { 2 } else { 1 };
-        if offset + header_size > data.len() {
+        let Some(header_end) = offset.checked_add(header_size) else {
+            return fail("an OBU header past the end");
+        };
+        if header_end > data.len() {
             return fail("an OBU header past the end");
         }
         let end = if obu_has_size(header) {
-            let (size, leb128_size) = read_leb128(&data[offset + header_size..])
+            let (size, leb128_size) = read_leb128(&data[header_end..])
                 .ok_or(Error::ErrPayloadTooSmallForObuPayloadSize)?;
-            let end = offset + header_size + leb128_size + size as usize;
+            let Ok(size) = usize::try_from(size) else {
+                return fail("an OBU size past the end");
+            };
+            let Some(end) = header_end
+                .checked_add(leb128_size)
+                .and_then(|v| v.checked_add(size))
+            else {
+                return fail("an OBU size past the end");
+            };
             if end > data.len() {
                 return fail("an OBU size past the end");
             }

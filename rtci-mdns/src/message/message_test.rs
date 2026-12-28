@@ -480,7 +480,7 @@ fn test_srv_pack_unpack() -> Result<()> {
 
     let b = want.pack(vec![], &mut None, 0)?;
     let mut got = SrvResource::default();
-    got.unpack(&b, 0, 0)?;
+    got.unpack(&b, 0, b.len())?;
     assert_eq!(got.to_string(), want.to_string(),);
 
     Ok(())

@@ -971,6 +971,10 @@ pub struct H264Packet {
     /// Whether to emit AVCC length-prefixed output instead of Annex B start codes.
     pub is_avc: bool,
     fua_buffer: Option<BytesMut>,
+    /// The validated NAL unit type (1..=23) of the FU-A/FU-B start fragment being reassembled.
+    fu_nalu_type: Option<u8>,
+    /// The `forbidden_zero_bit` (`F`) of the FU-A/FU-B start fragment being reassembled.
+    fu_forbidden: Option<u8>,
     /// The DON of the NAL unit being reassembled, when its first fragment was an FU-B.
     fu_don: Option<u16>,
     /// The sequence number of the last packet given with one.
@@ -1047,6 +1051,8 @@ impl H264Packet {
             && sequence_number != last.wrapping_add(1)
         {
             self.fua_buffer = None;
+            self.fu_nalu_type = None;
+            self.fu_forbidden = None;
             self.fu_don = None;
         }
         self.last_sequence_number = Some(sequence_number);
@@ -1181,23 +1187,43 @@ impl H264Packet {
                     // An FU-B is the first fragment of a NAL unit and nothing else.
                     if !start || packet.len() < FUB_HEADER_SIZE {
                         self.fua_buffer = None;
+                        self.fu_nalu_type = None;
+                        self.fu_forbidden = None;
                         self.fu_don = None;
                         return Err(Error::ErrShortPacket);
                     }
                     header_size = FUB_HEADER_SIZE;
                 }
 
+                let f_bit = b0 & NALU_FORBIDDEN_BITMASK;
                 if start {
                     if is_nal_unit_type(fragmented_nalu_type) {
                         self.fua_buffer = Some(BytesMut::new());
+                        self.fu_nalu_type = Some(fragmented_nalu_type);
+                        self.fu_forbidden = Some(f_bit);
                         self.fu_don = (nalu_type == FUB_NALU_TYPE)
                             .then(|| u16::from_be_bytes([packet[2], packet[3]]));
                     } else {
                         // A fragmented aggregate or fragment, or a reserved type: ignored,
                         // with the fragments that follow.
                         self.fua_buffer = None;
+                        self.fu_nalu_type = None;
+                        self.fu_forbidden = None;
                         self.fu_don = None;
                     }
+                } else if self.fua_buffer.is_some()
+                    && (!is_nal_unit_type(fragmented_nalu_type)
+                        || self.fu_nalu_type != Some(fragmented_nalu_type)
+                        || self.fu_forbidden != Some(f_bit))
+                {
+                    // Continuation or end fragment disagrees with the start fragment's validated
+                    // NAL unit type or forbidden_zero_bit (e.g., flips F=0 -> F=1): drop the
+                    // corrupted reassembly.
+                    self.fua_buffer = None;
+                    self.fu_nalu_type = None;
+                    self.fu_forbidden = None;
+                    self.fu_don = None;
+                    return Ok(vec![]);
                 }
                 let Some(fua_buffer) = &mut self.fua_buffer else {
                     // A fragment whose start was lost cannot be reassembled into a NAL unit;
@@ -1207,10 +1233,16 @@ impl H264Packet {
 
                 // The FU payload may be empty.
                 let fragment = &packet[header_size..];
-                if fua_buffer.len() + fragment.len() > MAX_FUA_NALU_SIZE {
+                if fua_buffer
+                    .len()
+                    .checked_add(fragment.len())
+                    .is_none_or(|total| total > MAX_FUA_NALU_SIZE)
+                {
                     // Bounded: a peer that never sends the end fragment must not grow this
                     // without limit. Drop the partial NAL unit.
                     self.fua_buffer = None;
+                    self.fu_nalu_type = None;
+                    self.fu_forbidden = None;
                     self.fu_don = None;
                     return Err(Error::ErrShortPacket);
                 }
@@ -1219,12 +1251,12 @@ impl H264Packet {
                 if b1 & FU_END_BITMASK == 0 {
                     return Ok(vec![]);
                 }
-                // The NAL unit header: F and NRI from the FU indicator, the type from the FU
-                // header.
+                let validated_type = self.fu_nalu_type.take().unwrap_or(fragmented_nalu_type);
+                let validated_f = self.fu_forbidden.take().unwrap_or(f_bit);
+                // The NAL unit header: F and NRI from the FU indicator, the validated type
+                // from the FU header.
                 let mut data = BytesMut::with_capacity(1 + fua_buffer.len());
-                data.put_u8(
-                    (b0 & (NALU_FORBIDDEN_BITMASK | NALU_REF_IDC_BITMASK)) | fragmented_nalu_type,
-                );
+                data.put_u8(validated_f | (b0 & NALU_REF_IDC_BITMASK) | validated_type);
                 if let Some(fua_buffer) = self.fua_buffer.take() {
                     data.put(fua_buffer);
                 }

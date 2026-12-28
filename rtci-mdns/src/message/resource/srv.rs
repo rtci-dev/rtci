@@ -43,7 +43,12 @@ impl ResourceBody for SrvResource {
         Ok(msg)
     }
 
-    fn unpack(&mut self, msg: &[u8], off: usize, _length: usize) -> Result<usize> {
+    fn unpack(&mut self, msg: &[u8], off: usize, length: usize) -> Result<usize> {
+        let end = off.checked_add(length).ok_or(Error::ErrResourceLen)?;
+        if end > msg.len() || length < 6 {
+            return Err(Error::ErrResourceLen);
+        }
+
         let (priority, off) = unpack_uint16(msg, off)?;
         self.priority = priority;
 
@@ -54,6 +59,9 @@ impl ResourceBody for SrvResource {
         self.port = port;
 
         let off = self.target.unpack(msg, off)?;
+        if off != end {
+            return Err(Error::ErrResourceLen);
+        }
 
         Ok(off)
     }

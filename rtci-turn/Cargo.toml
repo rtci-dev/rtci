@@ -66,6 +66,11 @@ path = "tests/server_soak.rs"
 required-features = ["server"]
 
 [[test]]
+name = "cve_regression"
+path = "tests/cve_regression.rs"
+required-features = ["server"]
+
+[[test]]
 name = "turn_tls"
 path = "tests/turn_tls.rs"
 required-features = ["tls"]

@@ -133,10 +133,10 @@ impl ChannelData {
             return false;
         }
 
-        if u16::from_be_bytes([
+        if usize::from(u16::from_be_bytes([
             buf[CHANNEL_DATA_NUMBER_SIZE],
             buf[CHANNEL_DATA_NUMBER_SIZE + 1],
-        ]) > buf[CHANNEL_DATA_HEADER_SIZE..].len() as u16
+        ])) > buf[CHANNEL_DATA_HEADER_SIZE..].len()
         {
             return false;
         }
