@@ -2541,6 +2541,7 @@ async fn read_loop(
         socket.max_receive_batch().clamp(2, 8)
     };
     let mut slab = crate::udp_batch::RecvSlab::new(max_datagram, batch_size);
+    let mut consecutive_errors: u32 = 0;
     loop {
         slab.ensure_slots(1);
         let received = std::future::poll_fn(|cx| {
@@ -2553,6 +2554,7 @@ async fn read_loop(
         .await;
         match received {
             Ok(meta) => {
+                consecutive_errors = 0;
                 let to = match meta.dst_ip {
                     Some(ip) if destination && !ip.is_unspecified() => {
                         SocketAddr::new(ip, local.port())
@@ -2570,9 +2572,45 @@ async fn read_loop(
                     return;
                 }
             }
-            // An ICMP error reported on the socket (Windows: a port unreachable) is not the
-            // end of it.
-            Err(_) => runtime::yield_now().await,
+            Err(err) => {
+                // Permanent socket teardown / revoked descriptor: exit immediately rather
+                // than spinning at 100% CPU forever.
+                let fatal_os = {
+                    #[cfg(unix)]
+                    {
+                        err.raw_os_error() == Some(9) // EBADF
+                    }
+                    #[cfg(windows)]
+                    {
+                        err.raw_os_error() == Some(10038) // WSAENOTSOCK
+                    }
+                    #[cfg(not(any(unix, windows)))]
+                    {
+                        false
+                    }
+                };
+                if fatal_os
+                    || matches!(
+                        err.kind(),
+                        std::io::ErrorKind::BrokenPipe
+                            | std::io::ErrorKind::UnexpectedEof
+                            | std::io::ErrorKind::InvalidInput
+                    )
+                {
+                    return;
+                }
+                // Transient ICMP error (e.g. Windows port unreachable / ConnectionReset):
+                // yield for a brief burst, then back off with a real timer so a stuck or
+                // permanently failing custom AsyncUdpSocket can never spin a CPU core.
+                consecutive_errors = consecutive_errors.saturating_add(1);
+                if consecutive_errors <= 8 {
+                    runtime::yield_now().await;
+                } else {
+                    let shift = (consecutive_errors - 9).min(6);
+                    let backoff_ms = (5u64 << shift).min(250);
+                    runtime::sleep(runtime.as_ref(), Duration::from_millis(backoff_ms)).await;
+                }
+            }
         }
     }
 }
@@ -2859,6 +2897,140 @@ mod tests {
         assert!(
             driver.events.capacity() <= EVENTS_KEPT && driver.events.capacity() > 0,
             "one event's places are kept"
+        );
+    }
+
+    #[cfg(feature = "runtime-mock")]
+    #[test]
+    fn read_loop_exits_on_permanent_socket_close_without_spinning() {
+        use crate::runtime::{AsyncUdpSocket, MockRuntime, RecvMeta, Transmit};
+        use std::sync::atomic::AtomicUsize;
+
+        #[derive(Debug)]
+        struct AlwaysBrokenPipeSocket {
+            local: SocketAddr,
+            polls: Arc<AtomicUsize>,
+        }
+
+        impl AsyncUdpSocket for AlwaysBrokenPipeSocket {
+            fn poll_send(
+                &self,
+                _cx: &mut Context<'_>,
+                _transmit: &Transmit<'_>,
+            ) -> Poll<io::Result<usize>> {
+                Poll::Ready(Err(io::Error::new(io::ErrorKind::BrokenPipe, "closed")))
+            }
+
+            fn poll_recv(
+                &self,
+                _cx: &mut Context<'_>,
+                _bufs: &mut [io::IoSliceMut<'_>],
+                _meta: &mut [RecvMeta],
+            ) -> Poll<io::Result<usize>> {
+                self.polls.fetch_add(1, Ordering::Relaxed);
+                Poll::Ready(Err(io::Error::new(io::ErrorKind::BrokenPipe, "closed")))
+            }
+
+            fn local_addr(&self) -> io::Result<SocketAddr> {
+                Ok(self.local)
+            }
+
+            fn traffic_class(&self) -> io::Result<u32> {
+                Ok(0)
+            }
+        }
+
+        let runtime: Arc<dyn Runtime> = Arc::new(MockRuntime::new());
+        let polls = Arc::new(AtomicUsize::new(0));
+        let local = SocketAddr::new(LO, 40000);
+        let sock: Arc<dyn AsyncUdpSocket> = Arc::new(AlwaysBrokenPipeSocket {
+            local,
+            polls: Arc::clone(&polls),
+        });
+        runtime.block_on(Box::pin(read_loop(
+            Arc::clone(&runtime),
+            sock,
+            local,
+            false,
+            |_| true,
+            2048,
+        )));
+        assert_eq!(
+            polls.load(Ordering::Relaxed),
+            1,
+            "permanent socket close must exit read_loop immediately after 1 poll"
+        );
+    }
+
+    #[cfg(feature = "runtime-mock")]
+    #[test]
+    fn read_loop_backs_off_on_repeated_transient_errors_without_spinning() {
+        use crate::runtime::{AsyncUdpSocket, MockRuntime, RecvMeta, Transmit};
+        use std::sync::atomic::AtomicUsize;
+
+        #[derive(Debug)]
+        struct TransientThenFatalSocket {
+            local: SocketAddr,
+            polls: Arc<AtomicUsize>,
+        }
+
+        impl AsyncUdpSocket for TransientThenFatalSocket {
+            fn poll_send(
+                &self,
+                _cx: &mut Context<'_>,
+                _transmit: &Transmit<'_>,
+            ) -> Poll<io::Result<usize>> {
+                Poll::Ready(Err(io::Error::new(io::ErrorKind::BrokenPipe, "closed")))
+            }
+
+            fn poll_recv(
+                &self,
+                _cx: &mut Context<'_>,
+                _bufs: &mut [io::IoSliceMut<'_>],
+                _meta: &mut [RecvMeta],
+            ) -> Poll<io::Result<usize>> {
+                let n = self.polls.fetch_add(1, Ordering::Relaxed);
+                if n < 12 {
+                    Poll::Ready(Err(io::Error::new(
+                        io::ErrorKind::ConnectionReset,
+                        "icmp port unreachable",
+                    )))
+                } else {
+                    Poll::Ready(Err(io::Error::new(io::ErrorKind::BrokenPipe, "closed")))
+                }
+            }
+
+            fn local_addr(&self) -> io::Result<SocketAddr> {
+                Ok(self.local)
+            }
+
+            fn traffic_class(&self) -> io::Result<u32> {
+                Ok(0)
+            }
+        }
+
+        let mock = Arc::new(MockRuntime::new());
+        let runtime: Arc<dyn Runtime> = mock.clone();
+        let start = runtime.now();
+        let polls = Arc::new(AtomicUsize::new(0));
+        let local = SocketAddr::new(LO, 40001);
+        let sock: Arc<dyn AsyncUdpSocket> = Arc::new(TransientThenFatalSocket {
+            local,
+            polls: Arc::clone(&polls),
+        });
+        runtime.block_on(Box::pin(read_loop(
+            Arc::clone(&runtime),
+            sock,
+            local,
+            false,
+            |_| true,
+            2048,
+        )));
+        assert_eq!(polls.load(Ordering::Relaxed), 13);
+        // Polls 9..=12 must have invoked timer backoff (5 + 10 + 20 + 40 = 75ms virtual time).
+        assert!(
+            runtime.now().saturating_duration_since(start) >= Duration::from_millis(75),
+            "repeated transient errors must sleep-backoff rather than hot-spin"
         );
     }
 }
