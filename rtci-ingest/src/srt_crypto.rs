@@ -84,14 +84,19 @@ impl SrtKeyLength {
 }
 
 /// Active SRT Stream Encryption Key (SEK) and 16-byte salt context for AES-128/192/256-CTR.
+///
+/// Supports both single-key (`KK = 1` even or `KK = 2` odd) and dual-key (`KK = 3` both even
+/// and odd) key material exchanged in SRT `KMREQ`/`KMRSP` handshakes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SrtCipherContext {
     key_len: SrtKeyLength,
-    /// 2-bit key flag (`1` = even key, `2` = odd key).
+    /// Primary 2-bit key flag (`1` = even key, `2` = odd key).
     key_flag: u8,
     salt: [u8; SRT_KM_SALT_LEN],
-    sek: Vec<u8>,
-    aes: AesKey,
+    even_sek: Option<Vec<u8>>,
+    even_aes: Option<AesKey>,
+    odd_sek: Option<Vec<u8>>,
+    odd_aes: Option<AesKey>,
 }
 
 impl SrtCipherContext {
@@ -108,12 +113,47 @@ impl SrtCipherContext {
             });
         }
         let aes = AesKey::new(sek)?;
+        let (even_sek, even_aes, odd_sek, odd_aes) = if key_flag == 1 {
+            (Some(sek.to_vec()), Some(aes), None, None)
+        } else {
+            (None, None, Some(sek.to_vec()), Some(aes))
+        };
         Ok(Self {
             key_len,
             key_flag,
             salt,
-            sek: sek.to_vec(),
-            aes,
+            even_sek,
+            even_aes,
+            odd_sek,
+            odd_aes,
+        })
+    }
+
+    /// Creates a dual-key [`SrtCipherContext`] holding both even (`KK = 1`) and odd (`KK = 2`)
+    /// Stream Encryption Keys (`KK = 3` in `KMREQ`/`KMRSP`).
+    pub fn new_dual(salt: [u8; SRT_KM_SALT_LEN], even_sek: &[u8], odd_sek: &[u8]) -> Result<Self> {
+        let even_len =
+            SrtKeyLength::from_byte_len(even_sek.len()).ok_or(IngestError::SrtCrypto {
+                reason: "SRT even SEK length must be 16, 24, or 32 bytes",
+            })?;
+        let odd_len = SrtKeyLength::from_byte_len(odd_sek.len()).ok_or(IngestError::SrtCrypto {
+            reason: "SRT odd SEK length must be 16, 24, or 32 bytes",
+        })?;
+        if even_len != odd_len {
+            return Err(IngestError::SrtCrypto {
+                reason: "SRT even and odd SEK lengths must match",
+            });
+        }
+        let even_aes = AesKey::new(even_sek)?;
+        let odd_aes = AesKey::new(odd_sek)?;
+        Ok(Self {
+            key_len: even_len,
+            key_flag: 1,
+            salt,
+            even_sek: Some(even_sek.to_vec()),
+            even_aes: Some(even_aes),
+            odd_sek: Some(odd_sek.to_vec()),
+            odd_aes: Some(odd_aes),
         })
     }
 
@@ -123,10 +163,20 @@ impl SrtCipherContext {
         self.key_len
     }
 
-    /// Returns the 2-bit SRT `KK` key flag (`1` = even, `2` = odd).
+    /// Returns the primary 2-bit SRT `KK` key flag (`1` = even, `2` = odd).
     #[must_use]
     pub const fn key_flag(&self) -> u8 {
         self.key_flag
+    }
+
+    /// Returns `true` if a SEK is loaded for `key_flag` (`1` = even, `2` = odd).
+    #[must_use]
+    pub const fn has_key_flag(&self, key_flag: u8) -> bool {
+        match key_flag {
+            1 => self.even_aes.is_some(),
+            2 => self.odd_aes.is_some(),
+            _ => false,
+        }
     }
 
     /// Returns the 16-byte KM salt.
@@ -135,8 +185,45 @@ impl SrtCipherContext {
         &self.salt
     }
 
-    /// Encrypts or decrypts an SRT data packet payload in place using AES-CTR (`draft-sharabayko-srt` §6.2).
+    /// Encrypts or decrypts an SRT data packet payload in place using the primary AES-CTR key
+    /// (`draft-sharabayko-srt` §6.2).
     pub fn apply_ctr(&self, sequence_number: u32, data: &mut [u8]) {
+        let aes = match self.key_flag {
+            1 => self.even_aes.as_ref().or(self.odd_aes.as_ref()),
+            2 => self.odd_aes.as_ref().or(self.even_aes.as_ref()),
+            _ => None,
+        };
+        if let Some(aes) = aes {
+            self.apply_ctr_with_aes(aes, sequence_number, data);
+        }
+    }
+
+    /// Encrypts or decrypts an SRT data packet payload in place selecting the even (`1`) or
+    /// odd (`2`) SEK slot indicated by the packet header's `KK` field.
+    pub fn apply_ctr_with_key_flag(
+        &self,
+        key_flag: u8,
+        sequence_number: u32,
+        data: &mut [u8],
+    ) -> Result<()> {
+        let aes = match key_flag {
+            1 => self.even_aes.as_ref().ok_or(IngestError::SrtCrypto {
+                reason: "SRT packet references unprovisioned even encryption key",
+            })?,
+            2 => self.odd_aes.as_ref().ok_or(IngestError::SrtCrypto {
+                reason: "SRT packet references unprovisioned odd encryption key",
+            })?,
+            _ => {
+                return Err(IngestError::SrtCrypto {
+                    reason: "invalid SRT data packet encryption key flag (expected 1 or 2)",
+                });
+            }
+        };
+        self.apply_ctr_with_aes(aes, sequence_number, data);
+        Ok(())
+    }
+
+    fn apply_ctr_with_aes(&self, aes: &AesKey, sequence_number: u32, data: &mut [u8]) {
         let mut ctr = [0u8; 16];
         // CTR[0..14] = salt[0..14]; CTR[10..14] ^= (seq & 0x7FFF_FFFF).to_be_bytes()
         ctr[..14].copy_from_slice(&self.salt[..14]);
@@ -150,7 +237,7 @@ impl SrtCipherContext {
             let bc = block_counter.to_be_bytes();
             ctr[14] = bc[0];
             ctr[15] = bc[1];
-            let keystream = self.aes.encrypt_block(&ctr);
+            let keystream = aes.encrypt_block(&ctr);
             for (b, ks) in chunk.iter_mut().zip(keystream.iter()) {
                 *b ^= *ks;
             }
@@ -159,16 +246,31 @@ impl SrtCipherContext {
     }
 
     /// Serializes an SRT `KMREQ` (or `KMRSP`) handshake extension payload carrying this context's
-    /// salt and RFC 3394 wrapped SEK derived from `passphrase`.
+    /// salt and RFC 3394 wrapped SEK(s) derived from `passphrase`.
     pub fn build_km_message(&self, passphrase: &str) -> Result<Bytes> {
         let kek = derive_srt_kek(passphrase, &self.salt, self.key_len)?;
-        let wrapped = aes_key_wrap(&kek, &self.sek)?;
+        let (kk, plaintext_keys) = match (&self.even_sek, &self.odd_sek) {
+            (Some(even), Some(odd)) => {
+                let mut both = Vec::with_capacity(even.len() + odd.len());
+                both.extend_from_slice(even);
+                both.extend_from_slice(odd);
+                (0x03u8, both)
+            }
+            (Some(even), None) => (0x01u8, even.clone()),
+            (None, Some(odd)) => (0x02u8, odd.clone()),
+            (None, None) => {
+                return Err(IngestError::SrtCrypto {
+                    reason: "SRT cipher context holds no Stream Encryption Key",
+                });
+            }
+        };
+        let wrapped = aes_key_wrap(&kek, &plaintext_keys)?;
 
         let mut out = BytesMut::with_capacity(SRT_KM_HEADER_LEN + SRT_KM_SALT_LEN + wrapped.len());
         // Byte 0: S=0 | V=1 (001) | PT=2 (0010) => 0x12
         out.put_u8(0x12);
         out.put_u16(SRT_KM_SIGNATURE);
-        out.put_u8(self.key_flag & 0x03);
+        out.put_u8(kk);
         out.put_u32(0); // KEKI = 0 (default passphrase)
         out.put_u8(SRT_KM_CIPHER_AES_CTR);
         out.put_u8(0); // Auth = none
@@ -247,9 +349,15 @@ impl SrtCipherContext {
             });
         }
 
-        // If both even and odd keys were provided, use even key (flag 1) as primary.
-        let key_flag = if kk == 0x02 { 2 } else { 1 };
-        Self::new(key_flag, salt, &unwrapped[..key_len_bytes])
+        if kk == 0x03 {
+            Self::new_dual(
+                salt,
+                &unwrapped[..key_len_bytes],
+                &unwrapped[key_len_bytes..2 * key_len_bytes],
+            )
+        } else {
+            Self::new(kk, salt, &unwrapped[..key_len_bytes])
+        }
     }
 }
 
@@ -341,7 +449,7 @@ pub fn aes_key_unwrap(kek: &[u8], ciphertext: &[u8]) -> Result<Vec<u8>> {
         }
     }
 
-    if a != AES_KW_DEFAULT_IV {
+    if !ct_eq_u64(a, AES_KW_DEFAULT_IV) {
         return Err(IngestError::SrtCrypto {
             reason: "RFC 3394 AES Key Unwrap integrity check failed (wrong passphrase)",
         });
@@ -352,6 +460,19 @@ pub fn aes_key_unwrap(kek: &[u8], ciphertext: &[u8]) -> Result<Vec<u8>> {
         out.extend_from_slice(ri);
     }
     Ok(out)
+}
+
+/// Constant-time equality comparison for 64-bit integrity check values (RFC 3394 AES-KW IV).
+#[inline]
+fn ct_eq_u64(a: u64, b: u64) -> bool {
+    let mut diff = a ^ b;
+    diff |= diff >> 32;
+    diff |= diff >> 16;
+    diff |= diff >> 8;
+    diff |= diff >> 4;
+    diff |= diff >> 2;
+    diff |= diff >> 1;
+    std::hint::black_box((diff & 1) == 0)
 }
 
 // ============================================================================

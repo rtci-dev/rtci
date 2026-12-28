@@ -89,11 +89,20 @@ impl Client {
     }
 
     /// The same client on another endpoint (after [`OfferOutcome::Redirect`]).
+    ///
+    /// Strips the configured Bearer token when the redirect crosses origins — i.e., when
+    /// `(scheme, host, port_or_known_default)` changes (CVE-2018-1000007).
     #[must_use]
     pub fn redirected(&self, endpoint: Url) -> Self {
+        let token = if same_origin(&self.endpoint, &endpoint) {
+            self.token.clone()
+        } else {
+            None
+        };
         Self {
+            protocol: self.protocol,
             endpoint,
-            ..self.clone()
+            token,
         }
     }
 
@@ -179,9 +188,14 @@ impl Client {
         } else {
             (Some(sdp), None)
         };
+        let token = if same_origin(&self.endpoint, &url) {
+            self.token.clone()
+        } else {
+            None
+        };
         Ok(Session {
             url,
-            token: self.token.clone(),
+            token,
             etag: EntityTag::from_headers(headers),
             answer,
             counter_offer,
@@ -350,6 +364,12 @@ fn request(
     builder
         .body(body)
         .map_err(|e| ClientError::Request(e.to_string()))
+}
+
+fn same_origin(a: &Url, b: &Url) -> bool {
+    a.scheme().eq_ignore_ascii_case(b.scheme())
+        && a.host() == b.host()
+        && a.port_or_known_default() == b.port_or_known_default()
 }
 
 fn location(headers: &http::HeaderMap) -> Option<&str> {

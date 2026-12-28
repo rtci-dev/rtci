@@ -37,6 +37,21 @@ const SERVER_OUT_CHUNK_SIZE: usize = 4096;
 /// Maximum RTMP message payload accepted (16 MiB).
 const MAX_RTMP_MESSAGE_SIZE: usize = 16 * 1024 * 1024;
 
+/// Maximum concurrent active RTMP chunk stream IDs (CSIDs) tracked per session.
+const MAX_ACTIVE_CSIDS: usize = 64;
+
+/// Maximum aggregate in-flight chunk reassembly buffer bytes across all active CSIDs (32 MiB).
+const MAX_INFLIGHT_CHUNK_BYTES: usize = 32 * 1024 * 1024;
+
+/// Maximum buffered incoming TCP bytes retained in `recv_buf` (32 MiB).
+const MAX_RECV_BUF_BYTES: usize = 32 * 1024 * 1024;
+
+/// Maximum queued outbound buffers in `transmit_queue`.
+const MAX_TRANSMIT_QUEUE: usize = 4096;
+
+/// Maximum queued ingest events in `events`.
+const MAX_EVENT_QUEUE: usize = 8192;
+
 /// Maximum nesting depth allowed when decoding AMF0 containers.
 const MAX_AMF0_DEPTH: usize = 16;
 
@@ -240,6 +255,11 @@ fn decode_amf0_depth(data: &[u8], depth: usize) -> Result<(Amf0Value, usize)> {
                 });
             }
             let count = u32::from_be_bytes([data[1], data[2], data[3], data[4]]) as usize;
+            if count > data.len() - 5 {
+                return Err(IngestError::RtmpAmfDecode {
+                    reason: "AMF0 StrictArray count exceeds remaining buffer",
+                });
+            }
             let mut pos = 5usize;
             let mut items = Vec::with_capacity(count.min(1024));
             for _ in 0..count {
@@ -256,13 +276,16 @@ fn decode_amf0_depth(data: &[u8], depth: usize) -> Result<(Amf0Value, usize)> {
                 });
             }
             let len = u32::from_be_bytes([data[1], data[2], data[3], data[4]]) as usize;
-            if data.len() < 5 + len {
+            let end = 5usize.checked_add(len).ok_or(IngestError::RtmpAmfDecode {
+                reason: "AMF0 LongString length overflow",
+            })?;
+            if data.len() < end {
                 return Err(IngestError::RtmpAmfDecode {
                     reason: "truncated AMF0 LongString payload",
                 });
             }
-            let s = std::str::from_utf8(&data[5..5 + len])?.to_string();
-            Ok((Amf0Value::String(s), 5 + len))
+            let s = std::str::from_utf8(&data[5..end])?.to_string();
+            Ok((Amf0Value::String(s), end))
         }
         _ => Err(IngestError::RtmpAmfDecode {
             reason: "unsupported AMF0 type marker",
@@ -394,6 +417,7 @@ pub struct RtmpIngest {
     in_chunk_size: usize,
     out_chunk_size: usize,
     chunks: HashMap<u32, ChunkStreamState>,
+    inflight_chunk_bytes: usize,
     recv_buf: BytesMut,
     transmit_queue: VecDeque<Bytes>,
     events: VecDeque<IngestEvent>,
@@ -414,6 +438,7 @@ impl RtmpIngest {
             in_chunk_size: DEFAULT_CHUNK_SIZE,
             out_chunk_size: DEFAULT_CHUNK_SIZE,
             chunks: HashMap::new(),
+            inflight_chunk_bytes: 0,
             recv_buf: BytesMut::new(),
             transmit_queue: VecDeque::new(),
             events: VecDeque::new(),
@@ -466,6 +491,13 @@ impl RtmpIngest {
     pub fn feed(&mut self, data: &[u8]) -> Result<()> {
         if data.is_empty() || matches!(self.phase, RtmpPhase::Closed { .. }) {
             return Ok(());
+        }
+        let next_recv_len = self.recv_buf.len().saturating_add(data.len());
+        if next_recv_len > MAX_RECV_BUF_BYTES {
+            return Err(IngestError::FrameTooLarge {
+                size: next_recv_len,
+                limit: MAX_RECV_BUF_BYTES,
+            });
         }
         self.recv_buf.extend_from_slice(data);
 
@@ -575,6 +607,11 @@ impl RtmpIngest {
         if fmt != 0 && !prev_exists {
             return Err(IngestError::RtmpMalformedChunk {
                 reason: "compressed chunk header (FMT 1/2/3) references unknown CSID",
+            });
+        }
+        if !prev_exists && self.chunks.len() >= MAX_ACTIVE_CSIDS {
+            return Err(IngestError::RtmpMalformedChunk {
+                reason: "exceeded maximum concurrent RTMP chunk streams",
             });
         }
 
@@ -773,12 +810,26 @@ impl RtmpIngest {
             return Ok(false);
         }
 
+        let evicted_bytes = if reset_buffer { prev_buffered } else { 0 };
+        let projected_inflight = self
+            .inflight_chunk_bytes
+            .saturating_sub(evicted_bytes)
+            .saturating_add(chunk_payload_len);
+        if projected_inflight > MAX_INFLIGHT_CHUNK_BYTES {
+            return Err(IngestError::FrameTooLarge {
+                size: projected_inflight,
+                limit: MAX_INFLIGHT_CHUNK_BYTES,
+            });
+        }
+
         // Full chunk is available — consume header and payload bytes.
         let _header = self.recv_buf.split_to(pos);
         let chunk_payload = self.recv_buf.split_to(chunk_payload_len);
 
         let entry = self.chunks.entry(csid).or_default();
         if reset_buffer {
+            self.inflight_chunk_bytes =
+                self.inflight_chunk_bytes.saturating_sub(entry.buffer.len());
             entry.buffer.clear();
         }
         entry.timestamp = timestamp;
@@ -789,14 +840,29 @@ impl RtmpIngest {
         entry.has_extended_timestamp = has_extended_timestamp;
         entry.delta_mode = delta_mode;
         entry.buffer.extend_from_slice(&chunk_payload);
+        self.inflight_chunk_bytes = self
+            .inflight_chunk_bytes
+            .saturating_add(chunk_payload.len());
 
         if entry.buffer.len() >= msg_len_usize {
+            let released = entry.buffer.len();
             let payload = entry.buffer.split_to(msg_len_usize).freeze();
             entry.buffer.clear();
+            self.inflight_chunk_bytes = self.inflight_chunk_bytes.saturating_sub(released);
             self.dispatch_message(message_type_id, timestamp, message_stream_id, payload)?;
+            self.enforce_queue_bounds();
         }
 
         Ok(true)
+    }
+
+    fn enforce_queue_bounds(&mut self) {
+        while self.transmit_queue.len() > MAX_TRANSMIT_QUEUE {
+            self.transmit_queue.pop_front();
+        }
+        while self.events.len() > MAX_EVENT_QUEUE {
+            self.events.pop_front();
+        }
     }
 
     fn dispatch_message(
@@ -825,6 +891,8 @@ impl RtmpIngest {
                     let abort_csid =
                         u32::from_be_bytes([payload[0], payload[1], payload[2], payload[3]]);
                     if let Some(st) = self.chunks.get_mut(&abort_csid) {
+                        self.inflight_chunk_bytes =
+                            self.inflight_chunk_bytes.saturating_sub(st.buffer.len());
                         st.buffer.clear();
                     }
                 }

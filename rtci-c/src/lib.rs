@@ -239,6 +239,10 @@ unsafe fn write_cstr_buf(
 /// Bumped only when a binary-incompatible C ABI change is introduced.
 pub const RTCI_ABI_VERSION: u32 = 1;
 
+/// Upper bound on any single byte buffer length passed across the C FFI boundary (16 MiB),
+/// kept far below `isize::MAX` so `slice::from_raw_parts` can never observe an invalid length.
+const MAX_FFI_BUF_LEN: usize = 16 * 1024 * 1024;
+
 fn run_ffi(f: impl FnOnce() -> RtciStatus) -> RtciStatus {
     match catch_unwind(AssertUnwindSafe(f)) {
         Ok(status) => status,
@@ -626,14 +630,24 @@ pub extern "C" fn rtci_last_error() -> *const c_char {
 // SAFETY: Exported C ABI symbol with a unique `rtci_` prefix.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rtci_bytes_free(data: *mut u8, len: usize) {
-    if data.is_null() {
-        return;
-    }
-    let slice_ptr = ptr::slice_from_raw_parts_mut(data, len + 1);
-    // SAFETY: `alloc_owned_bytes` allocated a `Box<[u8]>` of length `len + 1` via `Box::into_raw`.
-    unsafe {
-        drop(Box::from_raw(slice_ptr));
-    }
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        if data.is_null() {
+            return;
+        }
+        let Some(total_len) = len.checked_add(1) else {
+            set_last_error("rtci_bytes_free: length overflow");
+            return;
+        };
+        if total_len > (isize::MAX as usize) {
+            set_last_error("rtci_bytes_free: length exceeds isize::MAX");
+            return;
+        }
+        let slice_ptr = ptr::slice_from_raw_parts_mut(data, total_len);
+        // SAFETY: `alloc_owned_bytes` allocated a `Box<[u8]>` of length `len + 1` via `Box::into_raw`.
+        unsafe {
+            drop(Box::from_raw(slice_ptr));
+        }
+    }));
 }
 
 /// Frees any heap payload attached to `event` and resets `event->data` to `NULL` and
@@ -649,19 +663,21 @@ pub unsafe extern "C" fn rtci_bytes_free(data: *mut u8, len: usize) {
 // SAFETY: Exported C ABI symbol with a unique `rtci_` prefix.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rtci_event_free_payload(event: *mut RtciEvent) {
-    if event.is_null() {
-        return;
-    }
-    // SAFETY: Caller guarantees `event` is a valid mutable pointer to `RtciEvent`.
-    let ev = unsafe { &mut *event };
-    if !ev.data.is_null() {
-        let data = ev.data;
-        let len = ev.len;
-        ev.data = ptr::null_mut();
-        ev.len = 0;
-        // SAFETY: `data` and `len` were created by `alloc_owned_bytes` in `rtci_pc_poll_event`.
-        unsafe { rtci_bytes_free(data, len) };
-    }
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        if event.is_null() {
+            return;
+        }
+        // SAFETY: Caller guarantees `event` is a valid mutable pointer to `RtciEvent`.
+        let ev = unsafe { &mut *event };
+        if !ev.data.is_null() {
+            let data = ev.data;
+            let len = ev.len;
+            ev.data = ptr::null_mut();
+            ev.len = 0;
+            // SAFETY: `data` and `len` were created by `alloc_owned_bytes` in `rtci_pc_poll_event`.
+            unsafe { rtci_bytes_free(data, len) };
+        }
+    }));
 }
 
 /// Allocates a new default [`RtciConfig`].
@@ -750,13 +766,15 @@ pub unsafe extern "C" fn rtci_config_add_ice_server(
 // SAFETY: Exported C ABI symbol with a unique `rtci_` prefix.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rtci_config_free(cfg: *mut RtciConfig) {
-    if cfg.is_null() {
-        return;
-    }
-    // SAFETY: Caller transfers ownership of the `Box<RtciConfig>` created by `rtci_config_new`.
-    unsafe {
-        drop(Box::from_raw(cfg));
-    }
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        if cfg.is_null() {
+            return;
+        }
+        // SAFETY: Caller transfers ownership of the `Box<RtciConfig>` created by `rtci_config_new`.
+        unsafe {
+            drop(Box::from_raw(cfg));
+        }
+    }));
 }
 
 /// Creates a new sans-I/O [`RtciPeerConnection`] anchored at the caller's monotonic timestamp
@@ -846,13 +864,15 @@ pub unsafe extern "C" fn rtci_pc_new(
 // SAFETY: Exported C ABI symbol with a unique `rtci_` prefix.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rtci_pc_free(pc: *mut RtciPeerConnection) {
-    if pc.is_null() {
-        return;
-    }
-    // SAFETY: Caller transfers ownership of the `Box<RtciPeerConnection>` created by `rtci_pc_new`.
-    unsafe {
-        drop(Box::from_raw(pc));
-    }
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        if pc.is_null() {
+            return;
+        }
+        // SAFETY: Caller transfers ownership of the `Box<RtciPeerConnection>` created by `rtci_pc_new`.
+        unsafe {
+            drop(Box::from_raw(pc));
+        }
+    }));
 }
 
 /// Closes the peer connection and all of its transports and data channels.
@@ -1072,6 +1092,12 @@ pub unsafe extern "C" fn rtci_pc_write_rtp(
         }
         if packet_len == 0 {
             set_last_error("`packet_len` must be greater than zero");
+            return RtciStatus::RtciErrInvalidArg;
+        }
+        if packet_len > MAX_FFI_BUF_LEN {
+            set_last_error(format!(
+                "`packet_len` ({packet_len}) exceeds maximum FFI buffer size ({MAX_FFI_BUF_LEN})"
+            ));
             return RtciStatus::RtciErrInvalidArg;
         }
         let Ok(sender_idx) = usize::try_from(sender_id) else {
@@ -1854,6 +1880,12 @@ pub unsafe extern "C" fn rtci_pc_send_data(
             set_last_error("null pointer for `data` with non-zero `len`");
             return RtciStatus::RtciErrNull;
         }
+        if len > MAX_FFI_BUF_LEN {
+            set_last_error(format!(
+                "`len` ({len}) exceeds maximum FFI buffer size ({MAX_FFI_BUF_LEN})"
+            ));
+            return RtciStatus::RtciErrInvalidArg;
+        }
         let Ok(channel_id) = usize::try_from(dc_id) else {
             set_last_error("`dc_id` out of range");
             return RtciStatus::RtciErrInvalidArg;
@@ -1931,6 +1963,12 @@ pub unsafe extern "C" fn rtci_pc_handle_read(
         if len > 0 && data.is_null() {
             set_last_error("null pointer for `data` with non-zero `len`");
             return RtciStatus::RtciErrNull;
+        }
+        if len > MAX_FFI_BUF_LEN {
+            set_last_error(format!(
+                "`len` ({len}) exceeds maximum FFI buffer size ({MAX_FFI_BUF_LEN})"
+            ));
+            return RtciStatus::RtciErrInvalidArg;
         }
         // SAFETY: Caller guarantees `src_ip` is a valid C string.
         let src_ip_str = match unsafe { read_required_cstr(src_ip, "src_ip") } {

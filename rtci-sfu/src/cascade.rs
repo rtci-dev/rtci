@@ -94,8 +94,58 @@ pub enum CascadeControl {
     },
 }
 
+fn has_cascade_forbidden_chars(s: &str) -> bool {
+    s.bytes()
+        .any(|b| matches!(b, b'\t' | b'\r' | b'\n' | b'\0'))
+}
+
+fn sanitize_cascade_field(s: &str) -> String {
+    s.chars()
+        .filter(|&c| !matches!(c, '\t' | '\r' | '\n' | '\0'))
+        .collect()
+}
+
 impl CascadeControl {
+    /// Validates and encodes a control message into compact UTF-8 line format, rejecting
+    /// fields that contain `\t`, `\r`, `\n`, or NUL bytes.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SfuError::InvalidCascadeControl`] if `track_id` or `kind` contains forbidden
+    /// delimiter or control characters.
+    pub fn try_encode(&self) -> Result<BytesMut> {
+        match self {
+            Self::TrackAnnounce {
+                track_id,
+                ssrc,
+                payload_type,
+                kind,
+            } => {
+                if has_cascade_forbidden_chars(track_id) || has_cascade_forbidden_chars(kind) {
+                    return Err(SfuError::InvalidCascadeControl(
+                        "track_id and kind must not contain tab, CR, LF, or NUL",
+                    ));
+                }
+                Ok(BytesMut::from(
+                    format!("ANN\t{track_id}\t{ssrc}\t{payload_type}\t{kind}").as_bytes(),
+                ))
+            }
+            Self::TrackRemove { track_id } => {
+                if has_cascade_forbidden_chars(track_id) {
+                    return Err(SfuError::InvalidCascadeControl(
+                        "track_id must not contain tab, CR, LF, or NUL",
+                    ));
+                }
+                Ok(BytesMut::from(format!("REM\t{track_id}").as_bytes()))
+            }
+            Self::RequestKeyframe { ssrc } => Ok(BytesMut::from(format!("PLI\t{ssrc}").as_bytes())),
+        }
+    }
+
     /// Encodes a control message into compact UTF-8 line format (no serde overhead).
+    ///
+    /// Any `\t`, `\r`, `\n`, or NUL bytes in string fields are stripped to prevent frame
+    /// delimiter injection; prefer [`Self::try_encode`] to reject invalid fields with an error.
     #[must_use]
     pub fn encode(&self) -> BytesMut {
         let s = match self {
@@ -104,8 +154,14 @@ impl CascadeControl {
                 ssrc,
                 payload_type,
                 kind,
-            } => format!("ANN\t{track_id}\t{ssrc}\t{payload_type}\t{kind}"),
-            Self::TrackRemove { track_id } => format!("REM\t{track_id}"),
+            } => format!(
+                "ANN\t{}\t{ssrc}\t{payload_type}\t{}",
+                sanitize_cascade_field(track_id),
+                sanitize_cascade_field(kind)
+            ),
+            Self::TrackRemove { track_id } => {
+                format!("REM\t{}", sanitize_cascade_field(track_id))
+            }
             Self::RequestKeyframe { ssrc } => format!("PLI\t{ssrc}"),
         };
         BytesMut::from(s.as_bytes())
@@ -115,22 +171,29 @@ impl CascadeControl {
     #[must_use]
     pub fn decode(data: &[u8]) -> Option<Self> {
         let text = std::str::from_utf8(data).ok()?;
+        if text.bytes().any(|b| matches!(b, b'\r' | b'\n' | b'\0')) {
+            return None;
+        }
         let mut parts = text.split('\t');
-        match parts.next()? {
-            "ANN" => Some(Self::TrackAnnounce {
+        let msg = match parts.next()? {
+            "ANN" => Self::TrackAnnounce {
                 track_id: parts.next()?.to_owned(),
                 ssrc: parts.next()?.parse().ok()?,
                 payload_type: parts.next()?.parse().ok()?,
                 kind: parts.next()?.to_owned(),
-            }),
-            "REM" => Some(Self::TrackRemove {
+            },
+            "REM" => Self::TrackRemove {
                 track_id: parts.next()?.to_owned(),
-            }),
-            "PLI" => Some(Self::RequestKeyframe {
+            },
+            "PLI" => Self::RequestKeyframe {
                 ssrc: parts.next()?.parse().ok()?,
-            }),
-            _ => None,
+            },
+            _ => return None,
+        };
+        if parts.next().is_some() {
+            return None;
         }
+        Some(msg)
     }
 }
 
@@ -360,6 +423,7 @@ impl CascadeLink {
     ///
     /// Fails if the control DataChannel is not open yet or SCTP send fails.
     pub fn send_control(&mut self, now: Instant, msg: &CascadeControl) -> Result<()> {
+        let encoded = msg.try_encode()?;
         let dc_id = self
             .control_dc
             .ok_or(SfuError::CascadeControlChannelNotOpen)?;
@@ -367,7 +431,7 @@ impl CascadeLink {
             .pc
             .data_channel(dc_id)
             .ok_or(SfuError::CascadeControlChannelClosed)?;
-        Ok(dc.send(now, msg.encode())?)
+        Ok(dc.send(now, encoded)?)
     }
 
     /// Feeds an inbound UDP datagram into the cascade link and drains resulting events.

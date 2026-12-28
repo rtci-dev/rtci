@@ -212,6 +212,13 @@ impl GroupCache {
         }
     }
 
+    /// Evicts the oldest cached group if any exists, returning the number of bytes freed.
+    pub(crate) fn evict_oldest_group_bytes(&mut self) -> usize {
+        let before = self.bytes_stored;
+        self.evict_oldest_group();
+        before.saturating_sub(self.bytes_stored)
+    }
+
     /// Looks up a specific cached object by `(group_id, object_id)`.
     #[must_use]
     pub fn get(&self, group_id: u64, object_id: u64) -> Option<&MoqObject> {

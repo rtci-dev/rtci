@@ -44,6 +44,15 @@ pub enum SessionState {
     Closed,
 }
 
+/// Default maximum number of distinct cached tracks retained by a [`MoqRelay`].
+pub const DEFAULT_MAX_TRACKS: usize = 256;
+
+/// Default maximum aggregate cached payload bytes across all tracks in a [`MoqRelay`] (64 MiB).
+pub const DEFAULT_MAX_TOTAL_CACHE_BYTES: usize = 64 * 1024 * 1024;
+
+/// Default maximum queued outbound control messages per [`MoqSession`].
+pub const DEFAULT_MAX_OUTBOUND_CONTROL: usize = 1024;
+
 /// Configuration for [`MoqRelay`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
@@ -56,6 +65,12 @@ pub struct RelayConfig {
     pub cache_config: GroupCacheConfig,
     /// Maximum number of queued outbound objects per subscriber before group-drop backpressure kicks in.
     pub subscriber_queue_capacity: usize,
+    /// Maximum number of distinct tracks retained in `MoqRelay::caches`.
+    pub max_tracks: usize,
+    /// Maximum aggregate cached payload bytes across all tracks in `MoqRelay::caches`.
+    pub max_total_cache_bytes: usize,
+    /// Maximum queued outbound control messages per session.
+    pub max_outbound_control: usize,
 }
 
 impl Default for RelayConfig {
@@ -71,6 +86,9 @@ impl Default for RelayConfig {
             default_max_subscribe_id: 1024,
             cache_config: GroupCacheConfig::default(),
             subscriber_queue_capacity: 256,
+            max_tracks: DEFAULT_MAX_TRACKS,
+            max_total_cache_bytes: DEFAULT_MAX_TOTAL_CACHE_BYTES,
+            max_outbound_control: DEFAULT_MAX_OUTBOUND_CONTROL,
         }
     }
 }
@@ -110,6 +128,27 @@ impl RelayConfig {
         self
     }
 
+    /// Sets the maximum number of distinct cached tracks retained by the relay.
+    #[must_use]
+    pub fn with_max_tracks(mut self, max_tracks: usize) -> Self {
+        self.max_tracks = max_tracks;
+        self
+    }
+
+    /// Sets the maximum aggregate payload bytes cached across all tracks.
+    #[must_use]
+    pub fn with_max_total_cache_bytes(mut self, max_total_cache_bytes: usize) -> Self {
+        self.max_total_cache_bytes = max_total_cache_bytes;
+        self
+    }
+
+    /// Sets the maximum number of queued outbound control messages per session.
+    #[must_use]
+    pub fn with_max_outbound_control(mut self, max_outbound_control: usize) -> Self {
+        self.max_outbound_control = max_outbound_control;
+        self
+    }
+
     /// Validates all configuration invariants.
     pub fn validate(&self) -> Result<()> {
         if self.supported_versions.is_empty() {
@@ -120,6 +159,21 @@ impl RelayConfig {
         if self.subscriber_queue_capacity == 0 {
             return Err(MoqError::InvalidConfig(
                 "RelayConfig::subscriber_queue_capacity must be at least 1",
+            ));
+        }
+        if self.max_tracks == 0 {
+            return Err(MoqError::InvalidConfig(
+                "RelayConfig::max_tracks must be at least 1",
+            ));
+        }
+        if self.max_total_cache_bytes == 0 {
+            return Err(MoqError::InvalidConfig(
+                "RelayConfig::max_total_cache_bytes must be at least 1",
+            ));
+        }
+        if self.max_outbound_control == 0 {
+            return Err(MoqError::InvalidConfig(
+                "RelayConfig::max_outbound_control must be at least 1",
             ));
         }
         self.cache_config.validate()
@@ -175,11 +229,15 @@ enum SessionPhase {
 pub struct MoqSession {
     id: SessionId,
     phase: SessionPhase,
+    /// Relay-enforced upper bound on inbound `subscribe_id` sent by this client to the relay.
     max_subscribe_id: u64,
+    /// Peer-advertised `MAX_SUBSCRIBE_ID` credit governing outbound relay->client subscriptions.
+    peer_max_subscribe_id: u64,
     announced_namespaces: BTreeSet<TrackNamespace>,
     subscribed_announce_prefixes: BTreeSet<TrackNamespace>,
     active_subscribe_ids: BTreeSet<u64>,
     outbound_control: VecDeque<ControlMessage>,
+    max_outbound_control: usize,
     outbound_objects: Vec<QueuedObject>,
     queue_capacity: usize,
     next_enqueue_seq: u64,
@@ -188,21 +246,35 @@ pub struct MoqSession {
 }
 
 impl MoqSession {
-    fn new(id: SessionId, max_subscribe_id: u64, queue_capacity: usize) -> Self {
+    fn new(
+        id: SessionId,
+        max_subscribe_id: u64,
+        queue_capacity: usize,
+        max_outbound_control: usize,
+    ) -> Self {
         Self {
             id,
             phase: SessionPhase::AwaitingSetup,
             max_subscribe_id,
+            peer_max_subscribe_id: 0,
             announced_namespaces: BTreeSet::new(),
             subscribed_announce_prefixes: BTreeSet::new(),
             active_subscribe_ids: BTreeSet::new(),
             outbound_control: VecDeque::new(),
+            max_outbound_control,
             outbound_objects: Vec::new(),
             queue_capacity,
             next_enqueue_seq: 0,
             dropped_objects: 0,
             dropped_groups: 0,
         }
+    }
+
+    fn push_control(&mut self, msg: ControlMessage) {
+        while self.outbound_control.len() >= self.max_outbound_control {
+            self.outbound_control.pop_front();
+        }
+        self.outbound_control.push_back(msg);
     }
 
     /// Returns this session's identifier.
@@ -243,10 +315,16 @@ impl MoqSession {
         }
     }
 
-    /// Returns the active `MAX_SUBSCRIBE_ID` limit enforced for this session.
+    /// Returns the relay-enforced `MAX_SUBSCRIBE_ID` limit for inbound subscriptions from this peer.
     #[must_use]
     pub const fn max_subscribe_id(&self) -> u64 {
         self.max_subscribe_id
+    }
+
+    /// Returns the peer-advertised `MAX_SUBSCRIBE_ID` credit for outbound relay->peer subscriptions.
+    #[must_use]
+    pub const fn peer_max_subscribe_id(&self) -> u64 {
+        self.peer_max_subscribe_id
     }
 
     /// Returns the number of queued outbound control messages waiting to be transmitted.
@@ -404,6 +482,8 @@ pub struct MoqRelay {
     announcements: BTreeMap<TrackNamespace, SessionId>,
     /// Per-track bounded group cache for late-joiner catch-up and `FETCH`.
     caches: BTreeMap<FullTrackName, GroupCache>,
+    /// Current aggregate cached payload bytes across all entries in `caches`.
+    total_cache_bytes: usize,
     /// Per-track active subscriptions.
     subscriptions: BTreeMap<FullTrackName, Vec<ActiveSubscription>>,
     objects_published: u64,
@@ -424,6 +504,7 @@ impl MoqRelay {
             sessions: BTreeMap::new(),
             announcements: BTreeMap::new(),
             caches: BTreeMap::new(),
+            total_cache_bytes: 0,
             subscriptions: BTreeMap::new(),
             objects_published: 0,
             objects_forwarded: 0,
@@ -444,6 +525,7 @@ impl MoqRelay {
             session_id,
             self.config.default_max_subscribe_id,
             self.config.subscriber_queue_capacity,
+            self.config.max_outbound_control,
         );
         self.sessions.insert(session_id, session);
         Ok(())
@@ -516,9 +598,7 @@ impl MoqRelay {
                 };
                 let server_setup = ServerSetup::new(selected, Role::PubSub)
                     .with_max_subscribe_id(session.max_subscribe_id);
-                session
-                    .outbound_control
-                    .push_back(ControlMessage::ServerSetup(server_setup));
+                session.push_control(ControlMessage::ServerSetup(server_setup));
                 Ok(())
             }
             ControlMessage::Announce(announce) => {
@@ -532,8 +612,7 @@ impl MoqRelay {
                     self.sessions
                         .get_mut(&session_id)
                         .expect("checked")
-                        .outbound_control
-                        .push_back(ControlMessage::AnnounceError(err_msg));
+                        .push_control(ControlMessage::AnnounceError(err_msg));
                     return Ok(());
                 }
                 if let Some(&owner) = self.announcements.get(&announce.namespace)
@@ -547,8 +626,7 @@ impl MoqRelay {
                     self.sessions
                         .get_mut(&session_id)
                         .expect("checked")
-                        .outbound_control
-                        .push_back(ControlMessage::AnnounceError(err_msg));
+                        .push_control(ControlMessage::AnnounceError(err_msg));
                     return Ok(());
                 }
                 self.announcements
@@ -557,11 +635,9 @@ impl MoqRelay {
                 session
                     .announced_namespaces
                     .insert(announce.namespace.clone());
-                session
-                    .outbound_control
-                    .push_back(ControlMessage::AnnounceOk(AnnounceOk::new(
-                        announce.namespace.clone(),
-                    )));
+                session.push_control(ControlMessage::AnnounceOk(AnnounceOk::new(
+                    announce.namespace.clone(),
+                )));
                 self.notify_announce_subscribers(&announce.namespace, session_id, true);
                 Ok(())
             }
@@ -591,8 +667,7 @@ impl MoqRelay {
                     self.sessions
                         .get_mut(&session_id)
                         .expect("checked")
-                        .outbound_control
-                        .push_back(ControlMessage::SubscribeError(SubscribeError::new(
+                        .push_control(ControlMessage::SubscribeError(SubscribeError::new(
                             sub.subscribe_id,
                             0x01,
                             "session role does not allow subscribing",
@@ -618,8 +693,7 @@ impl MoqRelay {
                     self.sessions
                         .get_mut(&session_id)
                         .expect("checked")
-                        .outbound_control
-                        .push_back(ControlMessage::SubscribeError(SubscribeError::new(
+                        .push_control(ControlMessage::SubscribeError(SubscribeError::new(
                             sub.subscribe_id,
                             0x04,
                             "track namespace not announced",
@@ -639,9 +713,7 @@ impl MoqRelay {
 
                 let session = self.sessions.get_mut(&session_id).expect("checked");
                 session.active_subscribe_ids.insert(sub.subscribe_id);
-                session
-                    .outbound_control
-                    .push_back(ControlMessage::SubscribeOk(ok));
+                session.push_control(ControlMessage::SubscribeOk(ok));
 
                 // Perform late-joiner catch-up from GroupCache according to FilterType.
                 let catchup = self.collect_catchup_objects(&sub.track, sub.filter);
@@ -704,8 +776,7 @@ impl MoqRelay {
                     self.sessions
                         .get_mut(&session_id)
                         .expect("checked")
-                        .outbound_control
-                        .push_back(ControlMessage::FetchError(FetchError::new(
+                        .push_control(ControlMessage::FetchError(FetchError::new(
                             fetch.subscribe_id,
                             0x01,
                             "session role does not allow fetching",
@@ -726,8 +797,7 @@ impl MoqRelay {
                     self.sessions
                         .get_mut(&session_id)
                         .expect("checked")
-                        .outbound_control
-                        .push_back(ControlMessage::FetchError(FetchError::new(
+                        .push_control(ControlMessage::FetchError(FetchError::new(
                             fetch.subscribe_id,
                             0x04,
                             "track not found",
@@ -765,15 +835,13 @@ impl MoqRelay {
                 let end_of_track = self.find_publisher_for(&fetch.track.namespace).is_none();
 
                 let sub_session = self.sessions.get_mut(&session_id).expect("checked");
-                sub_session
-                    .outbound_control
-                    .push_back(ControlMessage::FetchOk(FetchOk::new(
-                        fetch.subscribe_id,
-                        fetch.group_order,
-                        end_of_track,
-                        largest_g,
-                        largest_o,
-                    )));
+                sub_session.push_control(ControlMessage::FetchOk(FetchOk::new(
+                    fetch.subscribe_id,
+                    fetch.group_order,
+                    end_of_track,
+                    largest_g,
+                    largest_o,
+                )));
 
                 for obj in objects {
                     let rewritten = obj.with_track_alias(fetch.subscribe_id);
@@ -833,8 +901,7 @@ impl MoqRelay {
                     self.sessions
                         .get_mut(&session_id)
                         .expect("checked")
-                        .outbound_control
-                        .push_back(ControlMessage::SubscribeAnnouncesError(
+                        .push_control(ControlMessage::SubscribeAnnouncesError(
                             SubscribeAnnouncesError::new(
                                 sa.namespace_prefix,
                                 0x01,
@@ -851,8 +918,7 @@ impl MoqRelay {
                     self.sessions
                         .get_mut(&session_id)
                         .expect("checked")
-                        .outbound_control
-                        .push_back(ControlMessage::SubscribeAnnouncesError(
+                        .push_control(ControlMessage::SubscribeAnnouncesError(
                             SubscribeAnnouncesError::new(
                                 sa.namespace_prefix,
                                 0x02,
@@ -873,15 +939,11 @@ impl MoqRelay {
                 session
                     .subscribed_announce_prefixes
                     .insert(sa.namespace_prefix.clone());
-                session
-                    .outbound_control
-                    .push_back(ControlMessage::SubscribeAnnouncesOk(
-                        SubscribeAnnouncesOk::new(sa.namespace_prefix),
-                    ));
+                session.push_control(ControlMessage::SubscribeAnnouncesOk(
+                    SubscribeAnnouncesOk::new(sa.namespace_prefix),
+                ));
                 for ns in matching {
-                    session
-                        .outbound_control
-                        .push_back(ControlMessage::Announce(Announce::new(ns)));
+                    session.push_control(ControlMessage::Announce(Announce::new(ns)));
                 }
                 Ok(())
             }
@@ -916,8 +978,7 @@ impl MoqRelay {
                 self.sessions
                     .get_mut(&session_id)
                     .expect("checked")
-                    .outbound_control
-                    .push_back(ControlMessage::TrackStatus(TrackStatus::new(
+                    .push_control(ControlMessage::TrackStatus(TrackStatus::new(
                         req.track,
                         status_code,
                         last_g,
@@ -928,8 +989,10 @@ impl MoqRelay {
             ControlMessage::MaxSubscribeId(max_msg) => {
                 self.require_established_or_draining(session_id)?;
                 let session = self.sessions.get_mut(&session_id).expect("checked");
-                if max_msg.subscribe_id > session.max_subscribe_id {
-                    session.max_subscribe_id = max_msg.subscribe_id;
+                // Peer-advertised MAX_SUBSCRIBE_ID only grants credit for outbound relay->peer
+                // subscriptions; it MUST NEVER raise the relay-enforced inbound `max_subscribe_id`.
+                if max_msg.subscribe_id > session.peer_max_subscribe_id {
+                    session.peer_max_subscribe_id = max_msg.subscribe_id;
                 }
                 Ok(())
             }
@@ -974,18 +1037,41 @@ impl MoqRelay {
             return Err(MoqError::NamespaceNotAnnounced);
         }
 
-        let payload_len = object.payload.len() as u64;
-        self.objects_published += 1;
-        self.bytes_published += payload_len;
+        let payload_len = object.payload.len();
+        if payload_len > self.config.max_total_cache_bytes {
+            return Err(MoqError::PayloadTooLarge {
+                size: payload_len,
+                max: self.config.max_total_cache_bytes,
+            });
+        }
+        if !self.caches.contains_key(track) && self.caches.len() >= self.config.max_tracks {
+            return Err(MoqError::TrackLimitExceeded {
+                max_tracks: self.config.max_tracks,
+            });
+        }
 
         // Cache the object for late-joiner catch-up and FETCH.
-        let cache = match self.caches.entry(track.clone()) {
-            alloc::collections::btree_map::Entry::Occupied(e) => e.into_mut(),
-            alloc::collections::btree_map::Entry::Vacant(e) => {
-                e.insert(GroupCache::new(self.config.cache_config.clone())?)
-            }
+        let (before_bytes, after_bytes) = {
+            let cache = match self.caches.entry(track.clone()) {
+                alloc::collections::btree_map::Entry::Occupied(e) => e.into_mut(),
+                alloc::collections::btree_map::Entry::Vacant(e) => {
+                    e.insert(GroupCache::new(self.config.cache_config.clone())?)
+                }
+            };
+            let before = cache.stats().bytes_stored;
+            cache.insert(object.clone())?;
+            let after = cache.stats().bytes_stored;
+            (before, after)
         };
-        cache.insert(object.clone())?;
+        self.total_cache_bytes = self
+            .total_cache_bytes
+            .saturating_sub(before_bytes)
+            .saturating_add(after_bytes);
+        self.enforce_total_cache_byte_cap(track);
+
+        let payload_len = payload_len as u64;
+        self.objects_published += 1;
+        self.bytes_published += payload_len;
 
         // Fan out to matching subscribers.
         let mut delivered = 0usize;
@@ -1116,6 +1202,37 @@ impl MoqRelay {
         }
     }
 
+    fn enforce_total_cache_byte_cap(&mut self, protect_track: &FullTrackName) {
+        while self.total_cache_bytes > self.config.max_total_cache_bytes {
+            // Prefer evicting oldest groups from other tracks first so the just-published
+            // object remains available, then fall back to any track if needed.
+            let mut freed_any = false;
+            for (name, cache) in self.caches.iter_mut() {
+                if name == protect_track || cache.stats().bytes_stored == 0 {
+                    continue;
+                }
+                let freed = cache.evict_oldest_group_bytes();
+                if freed > 0 {
+                    self.total_cache_bytes = self.total_cache_bytes.saturating_sub(freed);
+                    freed_any = true;
+                    if self.total_cache_bytes <= self.config.max_total_cache_bytes {
+                        break;
+                    }
+                }
+            }
+            if !freed_any {
+                if let Some(cache) = self.caches.get_mut(protect_track) {
+                    let freed = cache.evict_oldest_group_bytes();
+                    if freed > 0 {
+                        self.total_cache_bytes = self.total_cache_bytes.saturating_sub(freed);
+                        continue;
+                    }
+                }
+                break;
+            }
+        }
+    }
+
     fn notify_announce_subscribers(
         &mut self,
         namespace: &TrackNamespace,
@@ -1142,7 +1259,7 @@ impl MoqRelay {
                 } else {
                     ControlMessage::Unannounce(Unannounce::new(namespace.clone()))
                 };
-                sess.outbound_control.push_back(msg);
+                sess.push_control(msg);
             }
         }
     }
@@ -1160,14 +1277,12 @@ impl MoqRelay {
                 for sub in subs {
                     if let Some(session) = self.sessions.get_mut(&sub.subscriber) {
                         session.active_subscribe_ids.remove(&sub.subscribe_id);
-                        session
-                            .outbound_control
-                            .push_back(ControlMessage::SubscribeDone(SubscribeDone::new(
-                                sub.subscribe_id,
-                                0x02,
-                                sub.stream_count,
-                                reason,
-                            )));
+                        session.push_control(ControlMessage::SubscribeDone(SubscribeDone::new(
+                            sub.subscribe_id,
+                            0x02,
+                            sub.stream_count,
+                            reason,
+                        )));
                     }
                 }
             }

@@ -24,6 +24,9 @@ use std::fmt;
 /// media `audio`, port 9, proto `RTP/AVP`, format `0`).
 pub const DEFAULT_PSEUDO_MEDIA: &str = "audio 9 RTP/AVP 0";
 
+/// Maximum accepted `application/trickle-ice-sdpfrag` body size in bytes (64 KiB).
+pub const MAX_SDPFRAG_BYTES: usize = 64 * 1024;
+
 /// A trickle ICE SDP fragment.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct SdpFrag {
@@ -84,6 +87,14 @@ pub enum SdpFragError {
     /// whose candidate list they intend to update").
     #[error("pseudo media section {0} has no a=mid")]
     MissingMid(usize),
+    /// The body exceeded [`MAX_SDPFRAG_BYTES`].
+    #[error("the fragment is too large ({size} bytes, maximum {max})")]
+    TooLarge {
+        /// Observed byte length.
+        size: usize,
+        /// Configured ceiling.
+        max: usize,
+    },
 }
 
 impl SdpFrag {
@@ -91,9 +102,16 @@ impl SdpFrag {
     ///
     /// # Errors
     ///
-    /// [`SdpFragError`]: not UTF-8, a line that is not SDP or not allowed, a media-level
-    /// attribute at session level, a pseudo media section with candidates and no `a=mid`.
+    /// [`SdpFragError`]: body exceeds [`MAX_SDPFRAG_BYTES`], not UTF-8, a line that is not SDP
+    /// or not allowed, a media-level attribute at session level, a pseudo media section with
+    /// candidates and no `a=mid`.
     pub fn parse(body: &[u8]) -> Result<Self, SdpFragError> {
+        if body.len() > MAX_SDPFRAG_BYTES {
+            return Err(SdpFragError::TooLarge {
+                size: body.len(),
+                max: MAX_SDPFRAG_BYTES,
+            });
+        }
         let text = std::str::from_utf8(body).map_err(|_| SdpFragError::NotUtf8)?;
         let mut frag = Self::default();
         for (index, raw) in text.split('\n').enumerate() {

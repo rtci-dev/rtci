@@ -22,6 +22,23 @@ use crate::error::{RecordError, Result};
 use crate::fmp4::{Fmp4Config, Fmp4Muxer};
 use crate::{AudioCodec, VideoCodec, VideoTrackConfig};
 
+/// Returns `true` if `s` contains characters that could inject M3U8 directives or break out
+/// of quoted HLS attribute values (`"`, `\r`, `\n`, or ASCII control characters).
+fn has_m3u8_forbidden_chars(s: &str) -> bool {
+    s.bytes().any(|b| b == b'"' || b < 0x20 || b == 0x7F)
+}
+
+/// Strips forbidden M3U8 characters (`"`, `\r`, `\n`, control chars) for defense-in-depth in
+/// infallible playlist rendering helpers.
+fn sanitize_m3u8_value(s: &str) -> String {
+    s.chars()
+        .filter(|&c| {
+            let cp = c as u32;
+            c != '"' && cp >= 0x20 && cp != 0x7F
+        })
+        .collect()
+}
+
 /// Default target full-segment duration in seconds.
 pub const DEFAULT_HLS_TARGET_DURATION_SECS: f64 = 4.0;
 
@@ -124,6 +141,11 @@ impl HlsConfig {
                 ));
             }
         }
+        if has_m3u8_forbidden_chars(&self.base_url) {
+            return Err(RecordError::InvalidHlsConfig(
+                "base_url must not contain quotes, newlines, or control characters",
+            ));
+        }
         Ok(())
     }
 }
@@ -223,6 +245,33 @@ impl HlsVariant {
         self.frame_rate = Some(fps);
         self
     }
+
+    /// Validates that `uri` and `codecs` contain no M3U8 injection characters (`"`, `\r`, `\n`,
+    /// or control characters) and that `frame_rate` (if set) is positive and finite.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`RecordError::InvalidHlsConfig`] if any field is unsafe for M3U8 playlists.
+    pub fn validate(&self) -> Result<()> {
+        if self.uri.is_empty() || has_m3u8_forbidden_chars(&self.uri) {
+            return Err(RecordError::InvalidHlsConfig(
+                "HlsVariant uri must be non-empty and free of quotes or control characters",
+            ));
+        }
+        if has_m3u8_forbidden_chars(&self.codecs) {
+            return Err(RecordError::InvalidHlsConfig(
+                "HlsVariant codecs must not contain quotes or control characters",
+            ));
+        }
+        if let Some(fps) = self.frame_rate
+            && (!fps.is_finite() || fps <= 0.0)
+        {
+            return Err(RecordError::InvalidHlsConfig(
+                "HlsVariant frame_rate must be a positive finite number",
+            ));
+        }
+        Ok(())
+    }
 }
 
 /// Derives an RFC 6381 `CODECS` attribute value from an [`Fmp4Config`].
@@ -318,26 +367,49 @@ fn video_rfc6381_codec(v: &VideoTrackConfig) -> String {
     }
 }
 
+/// Validates all `variants` against M3U8 injection and renders an RFC 8216 + LL-HLS Master
+/// (Multivariant) Playlist.
+///
+/// # Errors
+///
+/// Returns [`RecordError::InvalidHlsConfig`] if any variant URI or codecs string contains
+/// quotes, newlines, or control characters.
+pub fn try_render_master_playlist(variants: &[HlsVariant]) -> Result<String> {
+    for v in variants {
+        v.validate()?;
+    }
+    Ok(render_master_playlist(variants))
+}
+
 /// Renders an RFC 8216 + LL-HLS Master (Multivariant) Playlist for one or more [`HlsVariant`]s.
+///
+/// Any quotes, newlines, or control characters in variant `codecs` or `uri` fields are stripped
+/// so caller-supplied strings cannot inject M3U8 directives. Prefer [`try_render_master_playlist`]
+/// to reject invalid inputs with an explicit error.
 #[must_use]
 pub fn render_master_playlist(variants: &[HlsVariant]) -> String {
     let mut out = String::from("#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-INDEPENDENT-SEGMENTS\n");
     for v in variants {
+        let codecs = sanitize_m3u8_value(&v.codecs);
+        let uri = sanitize_m3u8_value(&v.uri);
         let _ = write!(out, "#EXT-X-STREAM-INF:BANDWIDTH={}", v.bandwidth_bps);
         if let Some(avg) = v.average_bandwidth_bps {
             let _ = write!(out, ",AVERAGE-BANDWIDTH={avg}");
         }
-        if !v.codecs.is_empty() {
-            let _ = write!(out, ",CODECS=\"{}\"", v.codecs);
+        if !codecs.is_empty() {
+            let _ = write!(out, ",CODECS=\"{codecs}\"");
         }
         if let Some((w, h)) = v.resolution {
             let _ = write!(out, ",RESOLUTION={w}x{h}");
         }
-        if let Some(fps) = v.frame_rate {
+        if let Some(fps) = v.frame_rate
+            && fps.is_finite()
+            && fps > 0.0
+        {
             let _ = write!(out, ",FRAME-RATE={fps:.3}");
         }
         out.push('\n');
-        out.push_str(&v.uri);
+        out.push_str(&uri);
         out.push('\n');
     }
     out

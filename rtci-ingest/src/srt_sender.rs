@@ -8,7 +8,7 @@
 //! and drops stale unacknowledged packets via TLPKTDROP (`SRT_CTRL_DROPREQ`) once their TSBPD
 //! latency window expires.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use bytes::{BufMut, Bytes, BytesMut};
 
@@ -26,6 +26,10 @@ use crate::srt_crypto::{SRT_KM_SALT_LEN, SrtCipherContext, SrtKeyLength};
 
 /// Maximum MPEG-TS payload bytes per SRT live data packet (7 × 188 = 1316 bytes).
 pub const SRT_LIVE_MAX_PAYLOAD_SIZE: usize = 7 * TS_PACKET_SIZE;
+
+/// Maximum data packets retransmitted in response to a single `SRT_CTRL_NAK` datagram,
+/// bounding UDP retransmission amplification.
+const MAX_NAK_RETRANSMITS_PER_CALL: usize = 64;
 
 /// Local SRT version advertised in `SRT_CMD_HSREQ` (`1.5.0`).
 const SRT_SENDER_VERSION: u32 = 0x0001_0500;
@@ -81,9 +85,11 @@ pub struct SrtSenderConfig {
     pub passphrase: Option<String>,
     /// AES key size when `passphrase` is configured.
     pub key_length: SrtKeyLength,
-    /// Deterministic 16-byte KM salt (caller-supplied for reproducible sans-I/O operation).
+    /// 16-byte KM salt (generated via OS CSPRNG by [`SrtSenderConfig::default`]; override with
+    /// [`SrtSenderConfig::with_km_material`] for deterministic tests).
     pub km_salt: [u8; SRT_KM_SALT_LEN],
     /// Optional caller-supplied raw Stream Encryption Key (must match `key_length` if set).
+    /// When `None`, [`SrtSender::new`] generates a fresh CSPRNG SEK of `key_length` bytes.
     pub km_sek: Option<Vec<u8>>,
     /// Optional video codec for the integrated [`MpegTsMuxer`].
     pub video_codec: Option<IngestCodec>,
@@ -103,10 +109,7 @@ impl Default for SrtSenderConfig {
             send_buffer_capacity: 2048,
             passphrase: None,
             key_length: SrtKeyLength::Aes128,
-            km_salt: [
-                0xA1, 0xB2, 0xC3, 0xD4, 0xE5, 0xF6, 0x07, 0x18, 0x29, 0x3A, 0x4B, 0x5C, 0x6D, 0x7E,
-                0x8F, 0x90,
-            ],
+            km_salt: rand::random(),
             km_sek: None,
             video_codec: Some(IngestCodec::H264),
             audio_codec: Some(IngestCodec::Opus),
@@ -236,7 +239,13 @@ impl SrtSender {
     ///
     /// Returns an error if encryption passphrase/SEK parameters or MPEG-TS codec selection are invalid.
     pub fn new(config: SrtSenderConfig) -> Result<Self> {
+        let mut config = config;
         let crypto = if let Some(ref pass) = config.passphrase {
+            // If no explicit test KM material was supplied and km_salt was zeroed, generate a
+            // fresh CSPRNG salt.
+            if config.km_sek.is_none() && config.km_salt == [0u8; SRT_KM_SALT_LEN] {
+                config.km_salt = rand::random();
+            }
             // Validate passphrase length early via KEK derivation.
             let _ = crate::srt_crypto::derive_srt_kek(pass, &config.km_salt, config.key_length)?;
             let sek = match &config.km_sek {
@@ -248,11 +257,11 @@ impl SrtSender {
                     }
                     k.clone()
                 }
-                None => derive_deterministic_sek(
-                    &config.km_salt,
-                    config.local_socket_id,
-                    config.key_length,
-                ),
+                None => {
+                    let mut fresh = vec![0u8; config.key_length.byte_len()];
+                    rand::fill(&mut fresh[..]);
+                    fresh
+                }
             };
             SenderCryptoMode::Encrypted(Box::new(SrtCipherContext::new(1, config.km_salt, &sek)?))
         } else {
@@ -540,8 +549,14 @@ impl SrtSender {
     }
 
     fn handle_control(&mut self, ctrl: SrtControlPacket, now_us: u64) -> Result<()> {
+        if ctrl.control_type == SRT_CTRL_HANDSHAKE {
+            return self.handle_handshake(&ctrl, now_us);
+        }
+        // Validate destination socket ID on all post-handshake control packets.
+        if ctrl.dest_socket_id != self.config.local_socket_id {
+            return Ok(());
+        }
         match ctrl.control_type {
-            SRT_CTRL_HANDSHAKE => self.handle_handshake(&ctrl, now_us),
             SRT_CTRL_ACK => self.handle_ack(&ctrl, now_us),
             SRT_CTRL_NAK => self.handle_nak(&ctrl),
             SRT_CTRL_SHUTDOWN => {
@@ -709,32 +724,26 @@ impl SrtSender {
             return Ok(());
         };
         let missing = decode_nak_loss_list(&ctrl.cif)?;
+        let mut retransmitted_this_call = 0usize;
+        let mut seen = BTreeSet::new();
         for seq in missing {
+            if retransmitted_this_call >= MAX_NAK_RETRANSMITS_PER_CALL {
+                break;
+            }
+            if !seen.insert(seq) {
+                continue;
+            }
             if let Some(entry) = conn.send_buf.get(&seq) {
                 let mut retransmit = entry.packet.clone();
                 retransmit.retransmitted = true;
                 self.transmit_queue
                     .push_back(SrtPacket::Data(retransmit).serialize());
                 self.retransmitted_packets = self.retransmitted_packets.saturating_add(1);
+                retransmitted_this_call += 1;
             }
         }
         Ok(())
     }
-}
-
-fn derive_deterministic_sek(
-    salt: &[u8; SRT_KM_SALT_LEN],
-    socket_id: u32,
-    key_len: SrtKeyLength,
-) -> Vec<u8> {
-    let mut sek = vec![0u8; key_len.byte_len()];
-    let sid = socket_id.to_be_bytes();
-    for (i, b) in sek.iter_mut().enumerate() {
-        *b = salt[i % SRT_KM_SALT_LEN]
-            ^ sid[i % 4]
-            ^ ((i as u8).wrapping_mul(0x5B).wrapping_add(0x3D));
-    }
-    sek
 }
 
 #[cfg(test)]

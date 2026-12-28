@@ -134,11 +134,17 @@ pub fn has_content_type(headers: &http::HeaderMap, expected: &str) -> bool {
         .is_some_and(|v| media_type(v) == expected)
 }
 
-/// A light check that `body` is an SDP description: UTF-8 with a `v=` line first and at least
-/// one `m=` line. What the engine's own parser refuses is still the application's to answer
-/// with a 4xx (RFC 9725 section 4.2: "If ... the SDP is malformed, the WHIP endpoint MUST
-/// reject the HTTP POST request with an appropriate 4xx error response").
+/// Maximum accepted SDP offer/answer body size in bytes (256 KiB).
+pub const MAX_SDP_BYTES: usize = 256 * 1024;
+
+/// A light check that `body` is an SDP description: UTF-8 (within [`MAX_SDP_BYTES`]) with a
+/// `v=` line first and at least one `m=` line. What the engine's own parser refuses is still
+/// the application's to answer with a 4xx (RFC 9725 section 4.2: "If ... the SDP is malformed,
+/// the WHIP endpoint MUST reject the HTTP POST request with an appropriate 4xx error response").
 pub fn looks_like_sdp(body: &[u8]) -> Option<&str> {
+    if body.len() > MAX_SDP_BYTES {
+        return None;
+    }
     let text = std::str::from_utf8(body).ok()?;
     let mut lines = text.lines().map(str::trim).filter(|l| !l.is_empty());
     if !lines.next()?.starts_with("v=") {

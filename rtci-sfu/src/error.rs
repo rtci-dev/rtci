@@ -37,6 +37,9 @@ pub enum SfuError {
     /// Cascade SCTP control channel has closed.
     #[error("cascade control channel closed")]
     CascadeControlChannelClosed,
+    /// Cascade control message contains forbidden control/delimiter characters (`\t`, `\r`, `\n`).
+    #[error("invalid cascade control message: {0}")]
+    InvalidCascadeControl(&'static str),
     /// Underlying shard reactor error (feature `shard`).
     #[cfg(feature = "shard")]
     #[error("shard error: {0}")]

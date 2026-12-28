@@ -31,6 +31,19 @@ pub const DEFAULT_PUBLISHER_CHUNK_SIZE: usize = 4096;
 /// Maximum inbound RTMP message payload accepted from the server (4 MiB).
 const MAX_SERVER_MESSAGE_SIZE: usize = 4 * 1024 * 1024;
 
+/// Maximum concurrent active RTMP chunk stream IDs (CSIDs) tracked from the server.
+const MAX_ACTIVE_CSIDS: usize = 64;
+
+/// Maximum aggregate in-flight server chunk reassembly buffer bytes (32 MiB).
+const MAX_INFLIGHT_CHUNK_BYTES: usize = 32 * 1024 * 1024;
+
+/// Maximum buffered incoming TCP bytes retained in `recv_buf` (32 MiB).
+const MAX_RECV_BUF_BYTES: usize = 32 * 1024 * 1024;
+
+/// Maximum queued outbound buffers / events.
+const MAX_TRANSMIT_QUEUE: usize = 4096;
+const MAX_EVENT_QUEUE: usize = 4096;
+
 const MSG_SET_CHUNK_SIZE: u8 = 1;
 const MSG_ABORT: u8 = 2;
 const MSG_ACK: u8 = 3;
@@ -173,6 +186,7 @@ pub struct RtmpPublisher {
     create_stream_tx_id: f64,
     fourcc_list: Vec<String>,
     chunks: HashMap<u32, InboundChunkState>,
+    inflight_chunk_bytes: usize,
     recv_buf: BytesMut,
     transmit_queue: VecDeque<Bytes>,
     events: VecDeque<RtmpPublisherEvent>,
@@ -204,6 +218,7 @@ impl RtmpPublisher {
                 "mp4a".to_string(),
             ],
             chunks: HashMap::new(),
+            inflight_chunk_bytes: 0,
             recv_buf: BytesMut::new(),
             transmit_queue: VecDeque::new(),
             events: VecDeque::new(),
@@ -341,6 +356,13 @@ impl RtmpPublisher {
     pub fn feed(&mut self, data: &[u8]) -> Result<()> {
         if data.is_empty() || self.phase == RtmpPublisherPhase::Closed {
             return Ok(());
+        }
+        let next_recv_len = self.recv_buf.len().saturating_add(data.len());
+        if next_recv_len > MAX_RECV_BUF_BYTES {
+            return Err(IngestError::FrameTooLarge {
+                size: next_recv_len,
+                limit: MAX_RECV_BUF_BYTES,
+            });
         }
         self.recv_buf.extend_from_slice(data);
 
@@ -707,6 +729,11 @@ impl RtmpPublisher {
                 reason: "compressed server chunk header references unknown CSID",
             });
         }
+        if !prev_exists && self.chunks.len() >= MAX_ACTIVE_CSIDS {
+            return Err(IngestError::RtmpMalformedChunk {
+                reason: "exceeded maximum concurrent server RTMP chunk streams",
+            });
+        }
 
         let (
             prev_ts,
@@ -896,11 +923,25 @@ impl RtmpPublisher {
             return Ok(false);
         }
 
+        let evicted_bytes = if reset_buffer { prev_buffered } else { 0 };
+        let projected_inflight = self
+            .inflight_chunk_bytes
+            .saturating_sub(evicted_bytes)
+            .saturating_add(chunk_payload_len);
+        if projected_inflight > MAX_INFLIGHT_CHUNK_BYTES {
+            return Err(IngestError::FrameTooLarge {
+                size: projected_inflight,
+                limit: MAX_INFLIGHT_CHUNK_BYTES,
+            });
+        }
+
         let _header = self.recv_buf.split_to(pos);
         let chunk_payload = self.recv_buf.split_to(chunk_payload_len);
 
         let entry = self.chunks.entry(csid).or_default();
         if reset_buffer {
+            self.inflight_chunk_bytes =
+                self.inflight_chunk_bytes.saturating_sub(entry.buffer.len());
             entry.buffer.clear();
         }
         entry.timestamp = timestamp;
@@ -911,11 +952,22 @@ impl RtmpPublisher {
         entry.has_extended_timestamp = has_extended_timestamp;
         entry.delta_mode = delta_mode;
         entry.buffer.extend_from_slice(&chunk_payload);
+        self.inflight_chunk_bytes = self
+            .inflight_chunk_bytes
+            .saturating_add(chunk_payload.len());
 
         if entry.buffer.len() >= msg_len_usize {
+            let released = entry.buffer.len();
             let payload = entry.buffer.split_to(msg_len_usize).freeze();
             entry.buffer.clear();
+            self.inflight_chunk_bytes = self.inflight_chunk_bytes.saturating_sub(released);
             self.dispatch_server_message(message_type_id, payload)?;
+            while self.transmit_queue.len() > MAX_TRANSMIT_QUEUE {
+                self.transmit_queue.pop_front();
+            }
+            while self.events.len() > MAX_EVENT_QUEUE {
+                self.events.pop_front();
+            }
         }
 
         Ok(true)
@@ -940,6 +992,8 @@ impl RtmpPublisher {
                 if payload.len() >= 4 {
                     let csid = u32::from_be_bytes([payload[0], payload[1], payload[2], payload[3]]);
                     if let Some(st) = self.chunks.get_mut(&csid) {
+                        self.inflight_chunk_bytes =
+                            self.inflight_chunk_bytes.saturating_sub(st.buffer.len());
                         st.buffer.clear();
                     }
                 }
