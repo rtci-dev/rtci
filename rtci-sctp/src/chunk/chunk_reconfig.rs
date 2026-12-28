@@ -66,15 +66,29 @@ impl Chunk for ChunkReconfig {
             return Err(Error::ErrChunkTypeNotReconfig);
         }
 
-        let param_a =
-            build_param(&raw.slice(CHUNK_HEADER_SIZE..CHUNK_HEADER_SIZE + header.value_length()))?;
+        let chunk_end = CHUNK_HEADER_SIZE + header.value_length();
+        let slice_a = raw.slice(CHUNK_HEADER_SIZE..chunk_end);
+        let header_a = ParamHeader::unmarshal(&slice_a)?;
+        let wire_len_a = PARAM_HEADER_LENGTH + header_a.value_length();
+        let param_a = build_param(&slice_a.slice(..wire_len_a))?;
+        if param_a.value_length() != header_a.value_length() {
+            return Err(Error::ErrChunkReconfigInvalidParamA);
+        }
 
-        let padding = get_padding_size(PARAM_HEADER_LENGTH + param_a.value_length());
-        let offset = CHUNK_HEADER_SIZE + PARAM_HEADER_LENGTH + param_a.value_length() + padding;
-        let param_b = if CHUNK_HEADER_SIZE + header.value_length() > offset {
-            Some(build_param(
-                &raw.slice(offset..CHUNK_HEADER_SIZE + header.value_length()),
-            )?)
+        let offset = CHUNK_HEADER_SIZE + wire_len_a + get_padding_size(wire_len_a);
+        let param_b = if offset < chunk_end {
+            let slice_b = raw.slice(offset..chunk_end);
+            let header_b = ParamHeader::unmarshal(&slice_b)?;
+            let wire_len_b = PARAM_HEADER_LENGTH + header_b.value_length();
+            let pb = build_param(&slice_b.slice(..wire_len_b))?;
+            if pb.value_length() != header_b.value_length() {
+                return Err(Error::ErrUnmarshalReconfigRespParam);
+            }
+            let end_b = offset + wire_len_b + get_padding_size(wire_len_b);
+            if end_b < chunk_end {
+                return Err(Error::ErrChunkHeaderInvalidLength);
+            }
+            Some(pb)
         } else {
             None
         };

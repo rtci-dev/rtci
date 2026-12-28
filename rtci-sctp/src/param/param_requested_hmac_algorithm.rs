@@ -68,6 +68,9 @@ impl Param for ParamRequestedHmacAlgorithm {
 
     fn unmarshal(raw: &Bytes) -> Result<Self> {
         let header = ParamHeader::unmarshal(raw)?;
+        if !header.value_length().is_multiple_of(2) {
+            return Err(Error::ErrInvalidAlgorithmType);
+        }
 
         let reader =
             &mut raw.slice(PARAM_HEADER_LENGTH..PARAM_HEADER_LENGTH + header.value_length());

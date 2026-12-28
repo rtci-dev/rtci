@@ -40,6 +40,18 @@ pub const MAX_ADVERTISED_SERVICES: usize = 64;
 /// Maximum number of discovered remote services cached by a [`DnsSdAgent`].
 pub const MAX_DISCOVERED_SERVICES: usize = 256;
 
+/// Maximum number of cached IP addresses per remote host name.
+pub const MAX_ADDRS_PER_HOST: usize = 16;
+
+/// Maximum number of outbound packets buffered in the transmit queue.
+pub const MAX_TRANSMIT_QUEUE: usize = 256;
+
+/// Maximum number of unread [`DnsSdEvent`]s buffered in the event queue.
+pub const MAX_EVENT_QUEUE: usize = 1024;
+
+/// Minimum interval between consecutive responses for the same advertised service (RFC 6762 §6).
+const MIN_RESPONSE_INTERVAL: Duration = Duration::from_secs(1);
+
 /// Maximum length in bytes of a single RFC 6763 TXT record `<key>=<value>` character-string.
 pub const MAX_TXT_STRING_LEN: usize = 255;
 
@@ -652,6 +664,7 @@ struct AdvertisedEntry {
     service: ServiceInstance,
     next_announce: Option<Instant>,
     announce_step: usize,
+    last_response_sent: Option<Instant>,
 }
 
 #[derive(Debug, Clone)]
@@ -769,6 +782,7 @@ impl DnsSdAgent {
                 service,
                 next_announce: Some(now + ANNOUNCE_INTERVALS[0]),
                 announce_step: 1,
+                last_response_sent: Some(now),
             },
         );
         Ok(())
@@ -831,6 +845,9 @@ impl DnsSdAgent {
     }
 
     fn enqueue_packet(&mut self, now: Instant, peer_addr: SocketAddr, bytes: Vec<u8>) {
+        if self.transmit_queue.len() >= MAX_TRANSMIT_QUEUE {
+            return;
+        }
         self.transmit_queue.push_back(TaggedBytesMut {
             now,
             transport: TransportContext {
@@ -843,6 +860,12 @@ impl DnsSdAgent {
         });
     }
 
+    fn push_event_bounded(event_queue: &mut VecDeque<DnsSdEvent>, event: DnsSdEvent) {
+        if event_queue.len() < MAX_EVENT_QUEUE {
+            event_queue.push_back(event);
+        }
+    }
+
     fn handle_inbound_questions(&mut self, now: Instant, src: SocketAddr, msg: &DnsSdMessage) {
         if msg.is_response || self.advertised.is_empty() {
             return;
@@ -853,7 +876,7 @@ impl DnsSdAgent {
             if q.class != CLASS_IN && q.class != 255 {
                 continue;
             }
-            for (full_key, entry) in &self.advertised {
+            for (full_key, entry) in &mut self.advertised {
                 let st_key = entry.service.service_type.to_ascii_lowercase();
                 let host_key = entry.service.host_name.to_ascii_lowercase();
                 let matches = ((q.typ == TYPE_PTR || q.typ == TYPE_ANY) && q.key == st_key)
@@ -861,15 +884,29 @@ impl DnsSdAgent {
                         && q.key == *full_key)
                     || ((q.typ == TYPE_A || q.typ == TYPE_AAAA || q.typ == TYPE_ANY)
                         && q.key == host_key);
-                if matches && responded.insert(full_key.clone()) {
-                    let dst = if q.unicast || src.port() != MDNS_PORT {
-                        src
-                    } else {
-                        MDNS_DEST_ADDR
-                    };
-                    let tx_id = if src.port() != MDNS_PORT { msg.id } else { 0 };
-                    if let Ok(pkt) = encode_service_response_with_id(&entry.service, false, tx_id) {
-                        outbound.push((dst, pkt));
+                if matches {
+                    // RFC 6762 §6: rate-limit responses per advertised record to at most once
+                    // per second.
+                    if let Some(last) = entry.last_response_sent
+                        && now
+                            .checked_duration_since(last)
+                            .is_some_and(|elapsed| elapsed < MIN_RESPONSE_INTERVAL)
+                    {
+                        continue;
+                    }
+                    if responded.insert(full_key.clone()) {
+                        let dst = if q.unicast || src.port() != MDNS_PORT {
+                            src
+                        } else {
+                            MDNS_DEST_ADDR
+                        };
+                        let tx_id = if src.port() != MDNS_PORT { msg.id } else { 0 };
+                        if let Ok(pkt) =
+                            encode_service_response_with_id(&entry.service, false, tx_id)
+                        {
+                            entry.last_response_sent = Some(now);
+                            outbound.push((dst, pkt));
+                        }
                     }
                 }
             }
@@ -965,7 +1002,9 @@ impl DnsSdAgent {
                             // Cache-flush clears older addresses of the same IP family.
                             map.retain(|existing, _| existing.is_ipv4() != ip.is_ipv4());
                         }
-                        map.insert(*ip, expires_at);
+                        if map.contains_key(ip) || map.len() < MAX_ADDRS_PER_HOST {
+                            map.insert(*ip, expires_at);
+                        }
                     }
                 }
             }
@@ -1028,22 +1067,27 @@ impl DnsSdAgent {
         // Emit removals for services no longer resolved.
         for (full_key, prev) in &self.resolved {
             if !next_resolved.contains_key(full_key) {
-                self.event_queue.push_back(DnsSdEvent::ServiceRemoved {
-                    service_type: prev.service_type.clone(),
-                    full_name: prev.full_name(),
-                });
+                Self::push_event_bounded(
+                    &mut self.event_queue,
+                    DnsSdEvent::ServiceRemoved {
+                        service_type: prev.service_type.clone(),
+                        full_name: prev.full_name(),
+                    },
+                );
             }
         }
 
         // Emit discoveries and updates.
         for (full_key, svc) in &next_resolved {
             match self.resolved.get(full_key) {
-                None => self
-                    .event_queue
-                    .push_back(DnsSdEvent::ServiceDiscovered(svc.clone())),
-                Some(prev) if prev != svc => self
-                    .event_queue
-                    .push_back(DnsSdEvent::ServiceUpdated(svc.clone())),
+                None => Self::push_event_bounded(
+                    &mut self.event_queue,
+                    DnsSdEvent::ServiceDiscovered(svc.clone()),
+                ),
+                Some(prev) if prev != svc => Self::push_event_bounded(
+                    &mut self.event_queue,
+                    DnsSdEvent::ServiceUpdated(svc.clone()),
+                ),
                 Some(_) => {}
             }
         }
@@ -1063,6 +1107,27 @@ fn extract_instance_label(full_name: &str, service_type: &str) -> String {
     full.split('.').next().unwrap_or(full_name).to_owned()
 }
 
+fn is_on_link_ipv4(v4: Ipv4Addr) -> bool {
+    v4.is_loopback() || v4.is_private() || v4.is_link_local()
+}
+
+/// Validates that an inbound mDNS datagram originates from an on-link LAN address
+/// (loopback, RFC 1918 private, RFC 3927/4291 link-local, or RFC 4193 ULA) per RFC 6762 §11.
+fn is_on_link_source(addr: SocketAddr) -> bool {
+    if addr.port() == 0 {
+        return false;
+    }
+    match addr.ip() {
+        IpAddr::V4(v4) => is_on_link_ipv4(v4),
+        IpAddr::V6(v6) => {
+            if let Some(v4) = v6.to_ipv4_mapped() {
+                return is_on_link_ipv4(v4);
+            }
+            v6.is_loopback() || v6.is_unicast_link_local() || v6.is_unique_local()
+        }
+    }
+}
+
 impl Protocol<TaggedBytesMut, (), ()> for DnsSdAgent {
     type Rout = ();
     type Wout = TaggedBytesMut;
@@ -1071,6 +1136,9 @@ impl Protocol<TaggedBytesMut, (), ()> for DnsSdAgent {
     type Time = Instant;
 
     fn handle_read(&mut self, msg: TaggedBytesMut) -> Result<()> {
+        if !is_on_link_source(msg.transport.peer_addr) {
+            return Ok(());
+        }
         let Some(parsed) = decode_dns_sd_message(&msg.message) else {
             return Ok(());
         };
@@ -1106,6 +1174,7 @@ impl Protocol<TaggedBytesMut, (), ()> for DnsSdAgent {
             if let Some(at) = entry.next_announce
                 && at <= now
             {
+                entry.last_response_sent = Some(now);
                 to_announce.push(entry.service.clone());
                 if entry.announce_step < ANNOUNCE_INTERVALS.len() {
                     entry.next_announce = Some(now + ANNOUNCE_INTERVALS[entry.announce_step]);

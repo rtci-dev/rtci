@@ -4930,7 +4930,38 @@ pub(crate) fn ignored_candidate_line(value: &str) -> Option<&'static str> {
     None
 }
 
+/// Rejects duplicate or conflicting `a=ice-ufrag` or `a=ice-pwd` attributes within the same
+/// session-level section or within any individual media section (RFC 8839 §5.4).
+fn check_no_duplicate_ice_credentials(desc: &SessionDescription) -> Result<()> {
+    let check_section = |attrs: &[sdp::description::common::Attribute]| -> Result<()> {
+        let mut ufrag_count = 0usize;
+        let mut pwd_count = 0usize;
+        for a in attrs {
+            if a.key == "ice-ufrag" {
+                ufrag_count += 1;
+                if ufrag_count > 1 {
+                    return Err(Error::ErrSessionDescriptionConflictingIceUfrag);
+                }
+            } else if a.key == "ice-pwd" {
+                pwd_count += 1;
+                if pwd_count > 1 {
+                    return Err(Error::ErrSessionDescriptionConflictingIcePwd);
+                }
+            }
+        }
+        Ok(())
+    };
+
+    check_section(&desc.attributes)?;
+    for m in &desc.media_descriptions {
+        check_section(&m.attributes)?;
+    }
+    Ok(())
+}
+
 pub(crate) fn extract_ice_details(desc: &SessionDescription) -> Result<Option<RemoteIceDetails>> {
+    check_no_duplicate_ice_credentials(desc)?;
+
     let bundle = bundle_group_mids(desc);
     let bundle_set: HashSet<&str> = bundle.iter().copied().collect();
     let in_bundle = |m: &MediaDescription| {

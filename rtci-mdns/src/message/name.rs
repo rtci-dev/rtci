@@ -166,6 +166,9 @@ impl Name {
                     if end_off > msg.len() {
                         return Err(Error::ErrCalcLen);
                     }
+                    if name.len() + (c as usize) + 1 > NAME_LEN {
+                        return Err(Error::ErrCalcLen);
+                    }
                     name.push_str(String::from_utf8(msg[curr_off..end_off].to_vec())?.as_str());
                     name.push('.');
                     curr_off = end_off;
@@ -237,6 +240,9 @@ impl Name {
                     // Pointer to somewhere else in msg.
 
                     // Pointers are two bytes.
+                    if new_off >= msg.len() {
+                        return Err(Error::ErrInvalidPtr);
+                    }
                     new_off += 1;
 
                     // Don't follow the pointer as the data here has ended.

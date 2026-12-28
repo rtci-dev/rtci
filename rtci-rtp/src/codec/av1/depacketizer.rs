@@ -87,7 +87,7 @@ impl Av1Depacketizer {
                 // is not a length (AV1 4.10.5).
                 let (len, n) = read_leb128(&payload[offset..]).ok_or(Error::ErrShortPacket)?;
                 offset += n;
-                len as usize
+                usize::try_from(len).map_err(|_| Error::ErrShortPacket)?
             };
             if length_field > payload.len() - offset {
                 return Err(Error::ErrShortPacket);
@@ -107,7 +107,12 @@ impl Av1Depacketizer {
                 }
 
                 // Bounded: a peer that keeps setting Y must not grow this without limit.
-                if self.buffer.len() + length_field > MAX_AV1_OBU_SIZE {
+                if self
+                    .buffer
+                    .len()
+                    .checked_add(length_field)
+                    .is_none_or(|total| total > MAX_AV1_OBU_SIZE)
+                {
                     return Err(Error::ErrShortPacket);
                 }
                 // Appended in place, so a long fragment chain costs linear time; the buffer
@@ -174,7 +179,12 @@ fn write_obu(result: &mut BytesMut, obu_buffer: &[u8]) -> Result<()> {
         // it came in fragments).
         let (obu_size, leb_size) =
             read_leb128(&obu_buffer[header_size..]).ok_or(Error::ErrShortPacket)?;
-        if obu_buffer.len() != header_size + leb_size + obu_size as usize {
+        let obu_size = usize::try_from(obu_size).map_err(|_| Error::ErrShortPacket)?;
+        let expected_len = header_size
+            .checked_add(leb_size)
+            .and_then(|v| v.checked_add(obu_size))
+            .ok_or(Error::ErrShortPacket)?;
+        if obu_buffer.len() != expected_len {
             return Err(Error::ErrShortPacket);
         }
         result.extend_from_slice(obu_buffer);

@@ -154,6 +154,8 @@ pub const DEFAULT_DENIED_IPV6: &[&str] = &[
     // holds both (RFC 4291 section 2.5.5.1).
     "::/96",
     "::1/128",
+    // IPv4-translated addresses (SIIT, RFC 2765 / RFC 6890).
+    "::ffff:0:0:0/96",
     // Local-use NAT64 (RFC 8215).
     "64:ff9b:1::/48",
     // Discard-only (RFC 6666).

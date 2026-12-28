@@ -23,6 +23,12 @@ use thiserror::Error;
 
 use crate::description::session::SessionDescription;
 
+/// Maximum accepted SIP message size in bytes (64 KiB).
+pub const MAX_SIP_MESSAGE_SIZE: usize = 64 * 1024;
+
+/// Maximum number of SIP headers accepted in a single message.
+pub const MAX_SIP_HEADERS: usize = 128;
+
 /// Errors returned by SIP message parsing, Digest authentication, and call/register state
 /// machines.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
@@ -742,17 +748,40 @@ pub enum SipMessage {
 impl SipMessage {
     /// Parses a SIP/2.0 request or response from wire bytes.
     pub fn parse(input: &[u8]) -> Result<Self, SipError> {
+        if input.len() > MAX_SIP_MESSAGE_SIZE {
+            return Err(SipError::Syntax {
+                context: "message",
+                detail: format!(
+                    "SIP message size {} exceeds maximum of {MAX_SIP_MESSAGE_SIZE} bytes",
+                    input.len()
+                ),
+            });
+        }
         let (header_bytes, body_slice) = split_sip_head_body(input)?;
         let header_text = std::str::from_utf8(header_bytes).map_err(|_| SipError::InvalidUtf8)?;
-        let mut lines = header_text.split('\n').map(|l| l.trim_end_matches('\r'));
+        let mut raw_lines = header_text.split('\n');
 
-        let start_line = lines.next().ok_or_else(|| SipError::Syntax {
+        let start_raw = raw_lines.next().ok_or_else(|| SipError::Syntax {
             context: "start-line",
             detail: "empty SIP message".to_owned(),
         })?;
+        let start_line = start_raw.strip_suffix('\r').unwrap_or(start_raw);
+        if start_line.contains('\r') {
+            return Err(SipError::Syntax {
+                context: "start-line",
+                detail: "unexpected CR in SIP start-line".to_owned(),
+            });
+        }
 
         let mut headers: Vec<SipHeader> = Vec::new();
-        for line in lines {
+        for raw_line in raw_lines {
+            let line = raw_line.strip_suffix('\r').unwrap_or(raw_line);
+            if line.contains('\r') {
+                return Err(SipError::Syntax {
+                    context: "header",
+                    detail: "unexpected CR in SIP header line".to_owned(),
+                });
+            }
             if line.is_empty() {
                 continue;
             }
@@ -782,17 +811,33 @@ impl SipMessage {
                     detail: "empty header name".to_owned(),
                 });
             }
+            if headers.len() >= MAX_SIP_HEADERS {
+                return Err(SipError::Syntax {
+                    context: "header",
+                    detail: format!("too many SIP headers (max {MAX_SIP_HEADERS})"),
+                });
+            }
             headers.push(SipHeader {
                 name,
                 value: raw_val.trim().to_owned(),
             });
         }
 
-        // Respect Content-Length when present (slice body to exact length, reject truncation).
-        let body = if let Some(cl_hdr) = headers
+        // Reject duplicate Content-Length headers (both full and compact `l`, which is already
+        // normalized to `Content-Length` above) to prevent request/response smuggling.
+        let content_lengths: Vec<&SipHeader> = headers
             .iter()
-            .find(|h| h.name.eq_ignore_ascii_case("Content-Length"))
-        {
+            .filter(|h| h.name.eq_ignore_ascii_case("Content-Length"))
+            .collect();
+        if content_lengths.len() > 1 {
+            return Err(SipError::Syntax {
+                context: "Content-Length",
+                detail: "duplicate Content-Length header".to_owned(),
+            });
+        }
+
+        // Respect Content-Length when present (slice body to exact length, reject truncation).
+        let body = if let Some(cl_hdr) = content_lengths.first() {
             let expected: usize = cl_hdr.value.parse().map_err(|_| SipError::Syntax {
                 context: "Content-Length",
                 detail: cl_hdr.value.clone(),
@@ -877,26 +922,80 @@ impl SipMessage {
         }
     }
 
+    /// Validates and serializes this SIP message into wire-format bytes with CRLF framing and
+    /// an accurate `Content-Length` header.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SipError::Syntax`] if any start-line field or header name/value contains `\r`
+    /// or `\n` (CRLF header injection), if a header name is empty or contains `:`, or if the
+    /// serialized message would exceed [`MAX_SIP_MESSAGE_SIZE`].
+    pub fn try_to_bytes(&self) -> Result<Vec<u8>, SipError> {
+        let mut out = Vec::with_capacity(512);
+        match self {
+            Self::Request(req) => {
+                let start = format!("{} {} {}", req.method, req.uri, req.version);
+                if contains_crlf(&start) {
+                    return Err(SipError::Syntax {
+                        context: "request-line",
+                        detail: "CR/LF not permitted in SIP request-line".to_owned(),
+                    });
+                }
+                out.extend_from_slice(start.as_bytes());
+                out.extend_from_slice(b"\r\n");
+                write_headers_and_body_checked(&req.headers, &req.body, &mut out)?;
+            }
+            Self::Response(resp) => {
+                let start = format!(
+                    "{} {} {}",
+                    resp.version, resp.status_code, resp.reason_phrase
+                );
+                if contains_crlf(&start) {
+                    return Err(SipError::Syntax {
+                        context: "status-line",
+                        detail: "CR/LF not permitted in SIP status-line".to_owned(),
+                    });
+                }
+                out.extend_from_slice(start.as_bytes());
+                out.extend_from_slice(b"\r\n");
+                write_headers_and_body_checked(&resp.headers, &resp.body, &mut out)?;
+            }
+        }
+        if out.len() > MAX_SIP_MESSAGE_SIZE {
+            return Err(SipError::Syntax {
+                context: "message",
+                detail: format!(
+                    "serialized SIP message size {} exceeds maximum of {MAX_SIP_MESSAGE_SIZE} bytes",
+                    out.len()
+                ),
+            });
+        }
+        Ok(out)
+    }
+
     /// Serializes this SIP message into wire-format bytes with CRLF framing and an accurate
     /// `Content-Length` header.
+    ///
+    /// Strips any `\r` or `\n` bytes from start-line fields and header names/values so CRLF
+    /// header injection cannot occur on the wire. Prefer [`Self::try_to_bytes`] when callers
+    /// want an explicit error on invalid header syntax.
     #[must_use]
     pub fn to_bytes(&self) -> Vec<u8> {
         let mut out = Vec::with_capacity(512);
         match self {
             Self::Request(req) => {
-                out.extend_from_slice(
-                    format!("{} {} {}\r\n", req.method, req.uri, req.version).as_bytes(),
-                );
+                let start = strip_crlf(&format!("{} {} {}", req.method, req.uri, req.version));
+                out.extend_from_slice(start.as_bytes());
+                out.extend_from_slice(b"\r\n");
                 write_headers_and_body(&req.headers, &req.body, &mut out);
             }
             Self::Response(resp) => {
-                out.extend_from_slice(
-                    format!(
-                        "{} {} {}\r\n",
-                        resp.version, resp.status_code, resp.reason_phrase
-                    )
-                    .as_bytes(),
-                );
+                let start = strip_crlf(&format!(
+                    "{} {} {}",
+                    resp.version, resp.status_code, resp.reason_phrase
+                ));
+                out.extend_from_slice(start.as_bytes());
+                out.extend_from_slice(b"\r\n");
                 write_headers_and_body(&resp.headers, &resp.body, &mut out);
             }
         }
@@ -1054,14 +1153,61 @@ fn expand_compact_header(name: &str) -> &str {
     }
 }
 
-fn write_headers_and_body(headers: &[SipHeader], body: &[u8], out: &mut Vec<u8>) {
+fn contains_crlf(s: &str) -> bool {
+    s.bytes().any(|b| b == b'\r' || b == b'\n')
+}
+
+fn strip_crlf(s: &str) -> String {
+    s.chars().filter(|&c| c != '\r' && c != '\n').collect()
+}
+
+fn write_headers_and_body_checked(
+    headers: &[SipHeader],
+    body: &[u8],
+    out: &mut Vec<u8>,
+) -> Result<(), SipError> {
+    if headers.len() > MAX_SIP_HEADERS {
+        return Err(SipError::Syntax {
+            context: "header",
+            detail: format!("too many SIP headers (max {MAX_SIP_HEADERS})"),
+        });
+    }
     for h in headers {
+        if h.name.is_empty() || contains_crlf(&h.name) || h.name.contains(':') {
+            return Err(SipError::Syntax {
+                context: "header",
+                detail: "invalid SIP header name (CR/LF or ':' not permitted)".to_owned(),
+            });
+        }
+        if contains_crlf(&h.value) {
+            return Err(SipError::Syntax {
+                context: "header",
+                detail: format!("CR/LF not permitted in SIP header `{}` value", h.name),
+            });
+        }
         if h.name.eq_ignore_ascii_case("Content-Length") {
             continue;
         }
         out.extend_from_slice(h.name.as_bytes());
         out.extend_from_slice(b": ");
         out.extend_from_slice(h.value.as_bytes());
+        out.extend_from_slice(b"\r\n");
+    }
+    out.extend_from_slice(format!("Content-Length: {}\r\n\r\n", body.len()).as_bytes());
+    out.extend_from_slice(body);
+    Ok(())
+}
+
+fn write_headers_and_body(headers: &[SipHeader], body: &[u8], out: &mut Vec<u8>) {
+    for h in headers {
+        let name = strip_crlf(&h.name);
+        if name.is_empty() || name.contains(':') || name.eq_ignore_ascii_case("Content-Length") {
+            continue;
+        }
+        let value = strip_crlf(&h.value);
+        out.extend_from_slice(name.as_bytes());
+        out.extend_from_slice(b": ");
+        out.extend_from_slice(value.as_bytes());
         out.extend_from_slice(b"\r\n");
     }
     out.extend_from_slice(format!("Content-Length: {}\r\n\r\n", body.len()).as_bytes());

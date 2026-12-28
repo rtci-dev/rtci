@@ -11,8 +11,8 @@ publish = false
 
 [workspace.dependencies]
 # The WebRTC engine and its socket driver, from crates.io.
-rtci = "0.6"
-rtci-stream-driver = "0.6"
+rtci = "1.6"
+rtci-stream-driver = "1.6"
 
 axum = { version = "0.8", features = ["ws"] }
 base64 = "0.22"

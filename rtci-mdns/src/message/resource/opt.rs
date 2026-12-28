@@ -59,23 +59,30 @@ impl ResourceBody for OptResource {
 
     fn unpack(&mut self, msg: &[u8], mut off: usize, length: usize) -> Result<usize> {
         let mut opts = vec![];
-        let old_off = off;
-        while off < old_off + length {
+        let end = off.checked_add(length).ok_or(Error::ErrResourceLen)?;
+        if end > msg.len() {
+            return Err(Error::ErrResourceLen);
+        }
+        while off < end {
+            if end - off < 4 {
+                return Err(Error::ErrCalcLen);
+            }
             let (code, new_off) = unpack_uint16(msg, off)?;
             off = new_off;
 
             let (l, new_off) = unpack_uint16(msg, off)?;
             off = new_off;
 
-            let mut opt = DnsOption {
-                code,
-                data: vec![0; l as usize],
-            };
-            if off + l as usize > msg.len() {
+            let opt_len = usize::from(l);
+            let opt_end = off.checked_add(opt_len).ok_or(Error::ErrCalcLen)?;
+            if opt_end > end {
                 return Err(Error::ErrCalcLen);
             }
-            opt.data.copy_from_slice(&msg[off..off + l as usize]);
-            off += l as usize;
+            let opt = DnsOption {
+                code,
+                data: msg[off..opt_end].to_vec(),
+            };
+            off = opt_end;
             opts.push(opt);
         }
         self.options = opts;

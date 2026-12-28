@@ -28,7 +28,10 @@ impl Param for ParamForwardTsnSupported {
     }
 
     fn unmarshal(raw: &Bytes) -> Result<Self> {
-        let _ = ParamHeader::unmarshal(raw)?;
+        let header = ParamHeader::unmarshal(raw)?;
+        if header.value_length() != 0 {
+            return Err(Error::ErrParamHeaderTooShort);
+        }
         Ok(ParamForwardTsnSupported {})
     }
 

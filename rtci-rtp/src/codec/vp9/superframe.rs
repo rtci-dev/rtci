@@ -40,22 +40,33 @@ pub fn split_superframe(chunk: &Bytes) -> Result<Vec<Bytes>> {
         return Ok(vec![chunk.clone()]);
     }
     let index = &chunk[chunk.len() - index_size + 1..chunk.len() - 1];
+    let data_len = chunk.len() - index_size;
     let mut out = Vec::with_capacity(frames);
     let mut offset = 0usize;
     for size in index.chunks_exact(bytes_per_size) {
-        let size = size
+        let size_u32 = size
             .iter()
             .rev()
-            .fold(0usize, |value, &byte| (value << 8) | usize::from(byte));
-        if size == 0 || offset + size > chunk.len() - index_size {
+            .fold(0u32, |value, &byte| (value << 8) | u32::from(byte));
+        let Ok(size) = usize::try_from(size_u32) else {
+            return Err(Error::InvalidVp9Superframe(
+                "the index does not describe the chunk",
+            ));
+        };
+        let Some(next_offset) = offset.checked_add(size) else {
+            return Err(Error::InvalidVp9Superframe(
+                "the index does not describe the chunk",
+            ));
+        };
+        if size == 0 || next_offset > data_len {
             return Err(Error::InvalidVp9Superframe(
                 "the index does not describe the chunk",
             ));
         }
-        out.push(chunk.slice(offset..offset + size));
-        offset += size;
+        out.push(chunk.slice(offset..next_offset));
+        offset = next_offset;
     }
-    if offset != chunk.len() - index_size {
+    if offset != data_len {
         return Err(Error::InvalidVp9Superframe(
             "the frames do not fill the chunk",
         ));

@@ -466,10 +466,10 @@ fn test_handshake_rx_set_after_queue_processing() {
     );
 }
 
-/// RFC 6347 4.1: "Until the handshake has completed, implementations MUST accept packets from the
-/// old epoch." Between the peer's ChangeCipherSpec (remote_epoch already 1) and the end of the
-/// handshake, a plaintext epoch-0 alert is still honoured; only once the handshake has completed
-/// is it discarded.
+/// RFC 6347 4.1 / 4.1.2.7: before the handshake completes, old-epoch handshake packets are
+/// still accepted, while unauthenticated epoch-0 `Alert` records are discarded once
+/// `remote_epoch > 0` (after `ChangeCipherSpec`, matching DTLS 1.3's `past_hellos()` protection)
+/// so an off-path attacker cannot abort the handshake with a spoofed plaintext alert.
 #[test]
 fn test_old_epoch_alert_honoured_until_handshake_completes() {
     let fatal_alert: Vec<u8> = vec![
@@ -481,14 +481,29 @@ fn test_old_epoch_alert_honoured_until_handshake_completes() {
         0x02, 0x28, // fatal handshake_failure
     ];
 
+    // Before ChangeCipherSpec (remote_epoch == 0), an epoch-0 fatal alert is honoured.
+    let mut conn = setup_dtls_conn_server_handshake_in_progress();
+    assert_eq!(conn.state.remote_epoch, 0);
+    assert!(
+        matches!(conn.read(&fatal_alert), Err(Error::ErrAlertFatalOrClose)),
+        "an epoch-0 alert must still be honoured while remote_epoch is 0"
+    );
+
+    // Once ChangeCipherSpec has moved remote_epoch to 1 (pre-Finished), unauthenticated
+    // epoch-0 alerts must be silently discarded (RFC 6347 4.1.2.7).
     let mut conn = setup_dtls_conn_server_handshake_in_progress();
     conn.state.remote_epoch = 1; // ChangeCipherSpec has been processed
     assert!(!conn.is_handshake_completed());
     assert!(
-        matches!(conn.read(&fatal_alert), Err(Error::ErrAlertFatalOrClose)),
-        "an old-epoch alert must be accepted until the handshake completes"
+        conn.read(&fatal_alert).is_ok(),
+        "an unauthenticated epoch-0 alert must be discarded once remote_epoch > 0"
+    );
+    assert!(
+        conn.v12().unwrap().outgoing_packets.is_empty(),
+        "a discarded pre-Finished epoch-0 alert must not be answered"
     );
 
+    // Once the handshake has completed, old-epoch alerts remain discarded.
     let mut conn = setup_dtls_conn_server_handshake_in_progress();
     conn.state.remote_epoch = 1;
     conn.set_handshake_completed();

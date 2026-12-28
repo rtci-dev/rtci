@@ -613,6 +613,9 @@ impl<'a> HandshakeFragment<'a> {
             let message_seq = reader.u16()?;
             let fragment_offset = reader.u24()?;
             let fragment_length = reader.u24()?;
+            if fragment_length == 0 && length > 0 {
+                return Err(Error::ErrLengthMismatch);
+            }
             let fragment = reader.bytes(fragment_length)?;
             if fragment_offset + fragment_length > length {
                 return Err(Error::ErrLengthMismatch);

@@ -1901,7 +1901,7 @@ impl Server {
             }
             (c.peer, c.expires)
         };
-        if !self.config.own_addresses.is_empty() && self.config.own_addresses.contains(&peer) {
+        if Self::is_own_address_in(&self.config.own_addresses, peer) {
             return None;
         }
         let relay = allocation.active_relay_for(AddressFamily::of(peer.ip()))?;
@@ -2047,7 +2047,7 @@ impl Server {
             self.metrics.permission_drops += 1;
             return None;
         };
-        if !self.config.own_addresses.is_empty() && self.config.own_addresses.contains(&peer) {
+        if Self::is_own_address_in(&self.config.own_addresses, peer) {
             self.metrics.loop_drops += 1;
             return None;
         }
@@ -2080,6 +2080,30 @@ impl Server {
         }
     }
 
+    fn canonicalize_socket_addr(addr: SocketAddr) -> SocketAddr {
+        match addr {
+            SocketAddr::V6(v6) => match v6.ip().to_ipv4_mapped() {
+                Some(v4) => SocketAddr::new(IpAddr::V4(v4), v6.port()),
+                None => addr,
+            },
+            SocketAddr::V4(_) => addr,
+        }
+    }
+
+    fn is_own_address_in(own_addresses: &[SocketAddr], peer: SocketAddr) -> bool {
+        if own_addresses.is_empty() {
+            return false;
+        }
+        let canonical_peer = Self::canonicalize_socket_addr(peer);
+        own_addresses
+            .iter()
+            .any(|&own| Self::canonicalize_socket_addr(own) == canonical_peer)
+    }
+
+    fn is_own_address(&self, peer: SocketAddr) -> bool {
+        Self::is_own_address_in(&self.config.own_addresses, peer)
+    }
+
     fn relay_to_peer(
         &mut self,
         now: Instant,
@@ -2088,7 +2112,7 @@ impl Server {
         data: Vec<u8>,
         dont_fragment: bool,
     ) {
-        if self.config.own_addresses.contains(&peer) {
+        if self.is_own_address(peer) {
             self.metrics.loop_drops += 1;
             return;
         }
@@ -2788,7 +2812,9 @@ impl Server {
 
     fn allocate(&mut self, now: Instant, tuple: FiveTuple, auth: Authenticated) {
         if let Some(existing) = self.allocations.get(&tuple) {
-            if existing.allocate_tid == auth.request.transaction_id {
+            if existing.allocate_tid == auth.request.transaction_id
+                && existing.username == auth.username
+            {
                 // A retransmission (RFC 8656 section 7.2): the same answer, or nothing yet
                 // while the relay socket(s) are being opened.
                 if existing.allocate_responded {
@@ -3297,7 +3323,7 @@ impl Server {
         if let Some(code) = self.check_peer(tuple, has_v4, has_v6, peer) {
             return self.signed_error(tuple, &auth, code);
         }
-        if self.config.own_addresses.contains(&peer) {
+        if self.is_own_address(peer) {
             self.metrics.peers_denied += 1;
             self.outputs
                 .push_back(Output::Event(ServerEvent::PeerDenied { tuple, peer }));
@@ -3370,7 +3396,7 @@ impl Server {
         if let Some(code) = self.check_peer(tuple, has_v4, has_v6, peer) {
             return self.signed_error(tuple, &auth, code);
         }
-        if self.config.own_addresses.contains(&peer) {
+        if self.is_own_address(peer) {
             self.metrics.peers_denied += 1;
             self.outputs
                 .push_back(Output::Event(ServerEvent::PeerDenied { tuple, peer }));
