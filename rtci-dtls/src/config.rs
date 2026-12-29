@@ -116,16 +116,18 @@ fn server_cert_verifier(
 /// fingerprints) to CNSA 2.0 approved algorithms with strict downgrade refusal:
 ///
 /// - **Protocol:** DTLS 1.3 only (hard-rejects DTLS 1.2).
-/// - **Key Exchange:** `SecP384r1MLKEM1024` (`0x11ED`) only (hard-rejects `X25519MLKEM768`,
-///   X25519, P-256, and P-384).
+/// - **Key Exchange:** `SecP384r1MLKEM1024` (`0x11ED`) by default, or pure (non-hybrid)
+///   FIPS 203 `MLKEM1024` (`0x0202`, `draft-ietf-tls-mlkem`) when
+///   [`require_pure_pqc_kex`](Self::require_pure_pqc_kex) is `true` (always hard-rejects
+///   `X25519MLKEM768`, X25519, P-256, and P-384).
 /// - **DTLS Cipher Suite:** `TLS_AES_256_GCM_SHA384` only.
 /// - **SRTP Protection Profile:** `SRTP_AEAD_AES_256_GCM` only.
 /// - **Peer Authentication:** FIPS 204 `ML-DSA-87` (`0x0906`) only when
 ///   [`require_pqc_auth`](Self::require_pqc_auth) is `true`, or `[ML-DSA-87, ECDSA-P384-SHA384]`
 ///   during CNSA 2.0 transition when `false` (always rejecting RSA, P-256, and Ed25519).
-/// - **Provider:** requires a crypto provider supporting `ML-DSA-87`, `SecP384r1MLKEM1024`,
-///   `AES-256-GCM`, and `SHA-384` (`crypto-aws-lc-rs` or `crypto-aws-lc-fips`; `ring` is
-///   rejected).
+/// - **Provider:** requires a crypto provider supporting `ML-DSA-87`, `SecP384r1MLKEM1024` /
+///   `ML-KEM-1024`, `AES-256-GCM`, and `SHA-384` (`crypto-aws-lc-rs` or `crypto-aws-lc-fips`;
+///   `ring` is rejected).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Cnsa20Policy {
@@ -134,6 +136,11 @@ pub struct Cnsa20Policy {
     /// `ECDSA-P384-SHA384` (`0x0503`) is also permitted; RSA, P-256, and Ed25519 are always
     /// rejected.
     pub require_pqc_auth: bool,
+    /// When `true`, locks DTLS 1.3 key exchange exclusively to pure (non-hybrid) FIPS 203
+    /// `MLKEM1024` (`0x0202`, `draft-ietf-tls-mlkem`) per NSA CNSA 2.0 strict non-hybrid
+    /// guidance, rejecting hybrid `SecP384r1MLKEM1024` and all classical curves. When `false`
+    /// (default), locks key exchange exclusively to hybrid `SecP384r1MLKEM1024` (`0x11ED`).
+    pub require_pure_pqc_kex: bool,
 }
 
 impl Default for Cnsa20Policy {
@@ -144,11 +151,24 @@ impl Default for Cnsa20Policy {
 
 impl Cnsa20Policy {
     /// Strict CNSA 2.0 policy requiring quantum-resistant `ML-DSA-87` (`0x0906`) peer
-    /// authentication only (rejects ECDSA, RSA, and Ed25519).
+    /// authentication and hybrid `SecP384r1MLKEM1024` (`0x11ED`) key exchange (rejects ECDSA,
+    /// RSA, Ed25519, `X25519MLKEM768`, and classical curves).
     #[must_use]
     pub const fn strict() -> Self {
         Self {
             require_pqc_auth: true,
+            require_pure_pqc_kex: false,
+        }
+    }
+
+    /// Strict pure post-quantum CNSA 2.0 policy requiring pure (non-hybrid) FIPS 203
+    /// `MLKEM1024` (`0x0202`, `draft-ietf-tls-mlkem`) key exchange and FIPS 204 `ML-DSA-87`
+    /// (`0x0906`) peer authentication (zero classical asymmetric cryptography).
+    #[must_use]
+    pub const fn strict_pure_pqc() -> Self {
+        Self {
+            require_pqc_auth: true,
+            require_pure_pqc_kex: true,
         }
     }
 
@@ -158,6 +178,7 @@ impl Cnsa20Policy {
     pub const fn transitional() -> Self {
         Self {
             require_pqc_auth: false,
+            require_pure_pqc_kex: false,
         }
     }
 
@@ -165,6 +186,14 @@ impl Cnsa20Policy {
     #[must_use]
     pub const fn with_require_pqc_auth(mut self, require_pqc_auth: bool) -> Self {
         self.require_pqc_auth = require_pqc_auth;
+        self
+    }
+
+    /// Configures whether pure (non-hybrid) FIPS 203 `MLKEM1024` (`0x0202`) key exchange is
+    /// strictly required instead of hybrid `SecP384r1MLKEM1024` (`0x11ED`).
+    #[must_use]
+    pub const fn with_require_pure_pqc_kex(mut self, require_pure_pqc_kex: bool) -> Self {
+        self.require_pure_pqc_kex = require_pure_pqc_kex;
         self
     }
 
@@ -243,6 +272,7 @@ pub struct ConfigBuilder {
     prefer_post_quantum_1024: bool,
     require_post_quantum_key_exchange: bool,
     cnsa_2_0: Option<Cnsa20Policy>,
+    require_fips: bool,
     psk: Option<PskCallback>,
     psk_identity_hint: Option<Vec<u8>>,
     session_tickets: u8,
@@ -299,6 +329,7 @@ impl Default for ConfigBuilder {
             prefer_post_quantum_1024: false,
             require_post_quantum_key_exchange: false,
             cnsa_2_0: None,
+            require_fips: false,
             psk: None,
             psk_identity_hint: None,
             session_tickets: 0,
@@ -656,6 +687,17 @@ impl ConfigBuilder {
         self.require_post_quantum_key_exchange = true;
         self.insecure_hashes = false;
         self.insecure_verification = false;
+        self
+    }
+
+    /// Fails closed during [`Self::build`] unless the binary was built with a FIPS 140-3
+    /// validated cryptographic module (`crypto-aws-lc-fips`) and its power-on self-tests
+    /// (`crypto::providers::is_fips_mode()`) report active FIPS mode.
+    ///
+    /// Use this in federal, defense, and FedRAMP High deployments so an accidental non-FIPS
+    /// build can never silently establish a DTLS association.
+    pub fn with_require_fips(mut self, require: bool) -> Self {
+        self.require_fips = require;
         self
     }
 
@@ -1121,13 +1163,21 @@ impl ConfigBuilder {
             ));
         }
         // Check provider capabilities (rejects `ring` and any provider lacking CNSA 2.0 primitives).
-        let required_algs = [
+        let required_kex = if policy.require_pure_pqc_kex {
+            (
+                crypto::CryptoAlgorithm::KeyExchange(crypto::KeyExchangeAlgorithm::MlKem1024),
+                "crypto provider must support FIPS 203 ML-KEM-1024 (use crypto-aws-lc-rs or crypto-aws-lc-fips)",
+            )
+        } else {
             (
                 crypto::CryptoAlgorithm::KeyExchange(
                     crypto::KeyExchangeAlgorithm::SecP384r1MlKem1024,
                 ),
                 "crypto provider must support SecP384r1MLKEM1024 (use crypto-aws-lc-rs or crypto-aws-lc-fips)",
-            ),
+            )
+        };
+        let required_algs = [
+            required_kex,
             (
                 crypto::CryptoAlgorithm::Aead(crypto::AeadAlgorithm::Aes256Gcm),
                 "crypto provider must support AES-256-GCM",
@@ -1214,6 +1264,11 @@ impl ConfigBuilder {
             .crypto_provider
             .take()
             .ok_or(Error::MissingCryptoProvider)?;
+        if self.require_fips && !crypto::providers::is_fips_mode() {
+            return Err(Error::Cnsa20PolicyViolation(
+                "FIPS 140-3 mode is required (with_require_fips(true)), but the active build is not running a FIPS-validated crypto module (enable crypto-aws-lc-fips)",
+            ));
+        }
         if let Some(policy) = self.cnsa_2_0 {
             self.validate_cnsa_2_0(policy, crypto_provider.crypto())?;
         }
@@ -1368,15 +1423,30 @@ impl ConfigBuilder {
         }
         // Requiring a post-quantum key exchange (`with_require_post_quantum_key_exchange`):
         // the hybrids are the only groups, with a share for each, and DTLS 1.3 the only
-        // version. Under CNSA 2.0, ONLY SecP384r1MLKEM1024 is permitted (no X25519MLKEM768).
+        // version. Under CNSA 2.0, ONLY SecP384r1MLKEM1024 (or pure MLKEM1024 when
+        // `require_pure_pqc_kex` is set) is permitted.
         let require_post_quantum =
             self.require_post_quantum_key_exchange || self.cnsa_2_0.is_some();
-        if self.cnsa_2_0.is_some() {
-            local_tls13_groups.retain(|group| *group == NamedCurve::SecP384r1MlKem1024);
-            if local_tls13_groups.is_empty() {
-                return Err(Error::Cnsa20PolicyViolation(
-                    "crypto provider does not support SecP384r1MLKEM1024 key exchange",
-                ));
+        if let Some(policy) = self.cnsa_2_0 {
+            if policy.require_pure_pqc_kex {
+                local_tls13_groups.clear();
+                if hybrid_key_share_works(
+                    crypto_provider.crypto(),
+                    crypto::KeyExchangeAlgorithm::MlKem1024,
+                ) {
+                    local_tls13_groups.push(NamedCurve::MlKem1024);
+                } else {
+                    return Err(Error::Cnsa20PolicyViolation(
+                        "crypto provider does not support FIPS 203 ML-KEM-1024 key exchange",
+                    ));
+                }
+            } else {
+                local_tls13_groups.retain(|group| *group == NamedCurve::SecP384r1MlKem1024);
+                if local_tls13_groups.is_empty() {
+                    return Err(Error::Cnsa20PolicyViolation(
+                        "crypto provider does not support SecP384r1MLKEM1024 key exchange",
+                    ));
+                }
             }
         }
         if require_post_quantum {

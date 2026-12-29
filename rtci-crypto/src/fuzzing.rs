@@ -54,6 +54,8 @@ impl FixedKeyExchange {
             // A P-384 point followed by an ML-KEM-1024 encapsulation key: the same length
             // as a responder's share (a point and a ciphertext).
             KeyExchangeAlgorithm::SecP384r1MlKem1024 => [&[0x04][..], &[0x44; 1664][..]].concat(),
+            // Standalone pure ML-KEM-1024 encapsulation key / ciphertext (1568 bytes).
+            KeyExchangeAlgorithm::MlKem1024 => vec![0x55; 1568],
         };
         Self {
             algorithm,

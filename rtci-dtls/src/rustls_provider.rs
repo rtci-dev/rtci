@@ -176,7 +176,8 @@ pub fn require_post_quantum_key_exchange(
 }
 
 /// `provider` restricted to the NSA CNSA 2.0 TLS 1.3 profile:
-/// - Key exchange: `SecP384r1MLKEM1024` (`0x11ED`) only (no `X25519MLKEM768`, no classical curves).
+/// - Key exchange: `SecP384r1MLKEM1024` (`0x11ED`) and (when available) pure FIPS 203
+///   `MLKEM1024` (`0x0202`) only (no `X25519MLKEM768`, no classical curves).
 /// - Cipher suite: `TLS13_AES_256_GCM_SHA384` only.
 #[must_use]
 pub fn cnsa_2_0_crypto_provider(
@@ -187,7 +188,34 @@ pub fn cnsa_2_0_crypto_provider(
             .kx_groups
             .iter()
             .copied()
-            .filter(|group| group.name() == NamedGroup::from(SECP384R1MLKEM1024_CODE))
+            .filter(|group| {
+                group.name() == NamedGroup::from(SECP384R1MLKEM1024_CODE)
+                    || group.name() == NamedGroup::from(MLKEM1024_CODE)
+            })
+            .collect(),
+        cipher_suites: provider
+            .cipher_suites
+            .iter()
+            .copied()
+            .filter(|suite| suite.suite() == rustls::CipherSuite::TLS13_AES_256_GCM_SHA384)
+            .collect(),
+        ..provider
+    }
+}
+
+/// `provider` restricted to the strict pure-PQC NSA CNSA 2.0 TLS 1.3 profile:
+/// - Key exchange: pure FIPS 203 `MLKEM1024` (`0x0202`, `draft-ietf-tls-mlkem`) only.
+/// - Cipher suite: `TLS13_AES_256_GCM_SHA384` only.
+#[must_use]
+pub fn cnsa_2_0_pure_pqc_crypto_provider(
+    provider: rustls::crypto::CryptoProvider,
+) -> rustls::crypto::CryptoProvider {
+    rustls::crypto::CryptoProvider {
+        kx_groups: provider
+            .kx_groups
+            .iter()
+            .copied()
+            .filter(|group| group.name() == NamedGroup::from(MLKEM1024_CODE))
             .collect(),
         cipher_suites: provider
             .cipher_suites
@@ -202,6 +230,9 @@ pub fn cnsa_2_0_crypto_provider(
 /// The code point of SecP384r1MLKEM1024 (draft-ietf-tls-ecdhe-mlkem), which rustls 0.23.48 has
 /// no `NamedGroup` variant for.
 const SECP384R1MLKEM1024_CODE: u16 = 0x11ed;
+
+/// The code point of pure FIPS 203 MLKEM1024 (`draft-ietf-tls-mlkem`).
+const MLKEM1024_CODE: u16 = 0x0202;
 
 /// The key exchange groups the engine's rustls provider on ring offers, in order: the hybrid
 /// post-quantum groups first (X25519MLKEM768, then SecP384r1MLKEM1024, which a client lists
@@ -260,6 +291,15 @@ pub static SECP384R1MLKEM1024_WITH_X25519MLKEM768: &dyn SupportedKxGroup = &With
     second: X25519MLKEM768,
 };
 
+/// Pure FIPS 203 MLKEM1024 (`draft-ietf-tls-mlkem`; `0x0202`) for rustls on `rtci-crypto`'s
+/// ring provider (RustCrypto's `ml-kem`). TLS 1.3 only.
+#[cfg(feature = "crypto-ring")]
+pub static RING_MLKEM1024: &dyn SupportedKxGroup = &CryptoKxGroup {
+    backend: Backend::Ring,
+    algorithm: KeyExchangeAlgorithm::MlKem1024,
+    code: MLKEM1024_CODE,
+};
+
 /// SecP384r1MLKEM1024 (RFC 10024; 0x11ED) for rustls on `rtci-crypto`'s aws-lc-rs provider
 /// (AWS-LC's ML-KEM-1024 and P-384; rustls's aws-lc-rs provider has no such group). The layout
 /// of `SECP384R1MLKEM1024`; no `hybrid_component`. TLS 1.3 only.
@@ -268,6 +308,15 @@ pub static AWS_LC_RS_SECP384R1MLKEM1024: &dyn SupportedKxGroup = &CryptoKxGroup 
     backend: Backend::AwsLcRs,
     algorithm: KeyExchangeAlgorithm::SecP384r1MlKem1024,
     code: 0x11ed,
+};
+
+/// Pure FIPS 203 MLKEM1024 (`draft-ietf-tls-mlkem`; `0x0202`) for rustls on `rtci-crypto`'s
+/// aws-lc-rs provider (AWS-LC's ML-KEM-1024). TLS 1.3 only.
+#[cfg(feature = "crypto-aws-lc-rs")]
+pub static AWS_LC_RS_MLKEM1024: &dyn SupportedKxGroup = &CryptoKxGroup {
+    backend: Backend::AwsLcRs,
+    algorithm: KeyExchangeAlgorithm::MlKem1024,
+    code: MLKEM1024_CODE,
 };
 
 /// [`AWS_LC_RS_SECP384R1MLKEM1024`] whose client side also offers a share of rustls's

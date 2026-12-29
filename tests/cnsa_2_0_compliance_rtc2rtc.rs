@@ -644,3 +644,58 @@ fn cnsa_2_0_mldsa87_fingerprint_sha384_only_in_direct_api() -> Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn cnsa_2_0_strict_pure_pqc_mlkem1024_mldsa87_e2e_peer_connection() -> Result<()> {
+    let mut world = World::new(
+        cnsa_peer("10.0.0.1:5000", Cnsa20Policy::strict_pure_pqc(), None)?,
+        cnsa_peer("10.0.0.2:5000", Cnsa20Policy::strict_pure_pqc(), None)?,
+    );
+    world.connect()?;
+    world.ping_pong("pure-mlkem1024-mldsa87")?;
+
+    let now = world.now;
+    for (i, peer) in world.peers.iter_mut().enumerate() {
+        assert_eq!(
+            peer.dtls_state(now),
+            RTCDtlsTransportState::Connected,
+            "peer {i}"
+        );
+        let stats = peer.pc.get_stats(now, StatsSelector::None);
+        let transport = stats.transport().expect("transport stats");
+        assert_eq!(transport.tls_version, "FEFC", "peer {i}: DTLS 1.3 only");
+        assert_eq!(
+            stats.tls_group(&transport.stats.id),
+            Some("MLKEM1024"),
+            "peer {i}: pure MLKEM1024 (0x0202) only"
+        );
+        assert_eq!(
+            transport.dtls_cipher, "TLS_AES_256_GCM_SHA384",
+            "peer {i}: TLS_AES_256_GCM_SHA384 only"
+        );
+        assert_eq!(
+            transport.srtp_cipher, "SRTP_AEAD_AES_256_GCM",
+            "peer {i}: SRTP_AEAD_AES_256_GCM only"
+        );
+        assert!(!peer.failed(), "peer {i}");
+    }
+    Ok(())
+}
+
+#[test]
+fn setting_engine_require_fips_fails_closed_when_not_fips() {
+    let provider = aws_lc_provider();
+    let res = RTCPeerConnectionBuilder::new()
+        .with_setting_engine(
+            SettingEngineBuilder::new()
+                .with_crypto_provider(provider)
+                .with_require_fips(true)
+                .build(),
+        )
+        .build(Instant::now());
+    if rtci::crypto::providers::is_fips_mode() {
+        assert!(res.is_ok(), "expected Ok in FIPS mode");
+    } else {
+        expect_cnsa_violation(res);
+    }
+}

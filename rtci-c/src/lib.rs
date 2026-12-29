@@ -72,9 +72,8 @@ use rtci::peer_connection::configuration::interceptor_registry::{
     Registry, register_default_interceptors,
 };
 use rtci::peer_connection::configuration::media_engine::MediaEngine;
-use rtci::peer_connection::configuration::{
-    RTCConfiguration, RTCConfigurationBuilder, RTCIceServer,
-};
+use rtci::peer_connection::configuration::setting_engine::{Cnsa20Policy, SettingEngineBuilder};
+use rtci::peer_connection::configuration::{RTCConfigurationBuilder, RTCIceServer};
 use rtci::peer_connection::event::{RTCDataChannelEvent, RTCPeerConnectionEvent};
 use rtci::peer_connection::message::{RTCMessage, TaggedRTCMessage};
 use rtci::peer_connection::sdp::RTCSessionDescription;
@@ -411,6 +410,8 @@ impl Default for RtciEvent {
 /// Opaque configuration handle used to create an [`RtciPeerConnection`].
 pub struct RtciConfig {
     ice_servers: Vec<RTCIceServer>,
+    cnsa_2_0: Option<Cnsa20Policy>,
+    require_fips: bool,
 }
 
 enum QueuedEvent {
@@ -609,6 +610,47 @@ pub extern "C" fn rtci_abi_version() -> u32 {
     RTCI_ABI_VERSION
 }
 
+/// Returns `true` when this `rtci-c` binary was built with a FIPS 140-3 validated cryptographic
+/// module (`crypto-aws-lc-fips`) and the underlying module reports active FIPS mode.
+// SAFETY: Exported C ABI symbol with a unique `rtci_` prefix.
+#[unsafe(no_mangle)]
+pub extern "C" fn rtci_is_fips_mode() -> bool {
+    rtci::crypto::providers::is_fips_mode()
+}
+
+/// Returns `true` when this `rtci-c` binary is running in active FIPS 140-3 mode and passes a
+/// live SHA-384 cryptographic known-answer self-check on the FIPS provider.
+// SAFETY: Exported C ABI symbol with a unique `rtci_` prefix.
+#[unsafe(no_mangle)]
+pub extern "C" fn rtci_fips_self_test_passed() -> bool {
+    if !rtci::crypto::providers::is_fips_mode() {
+        return false;
+    }
+    catch_unwind(AssertUnwindSafe(|| {
+        #[cfg(feature = "crypto-aws-lc-rs")]
+        {
+            use rtci::crypto::{HashAlgorithm, RTCCryptoProvider};
+            // NIST FIPS 180-4 SHA-384("") known-answer vector.
+            const SHA384_EMPTY: [u8; 48] = [
+                0x38, 0xb0, 0x60, 0xa7, 0x51, 0xac, 0x96, 0x38, 0x4c, 0xd9, 0x32, 0x7e, 0xb1, 0xb1,
+                0xe3, 0x6a, 0x21, 0xfd, 0xb7, 0x11, 0x14, 0xbe, 0x07, 0x43, 0x4c, 0x0c, 0xc7, 0xbf,
+                0x63, 0xf6, 0xe1, 0xda, 0x27, 0x4e, 0xde, 0xbf, 0xe7, 0x6f, 0x65, 0xfb, 0xd5, 0x1a,
+                0xd2, 0xf1, 0x48, 0x98, 0xb9, 0x5b,
+            ];
+            let provider = rtci::crypto::providers::AwsLcRsProvider::new();
+            provider
+                .crypto()
+                .hash(HashAlgorithm::Sha384, b"")
+                .is_ok_and(|digest| digest.as_slice() == SHA384_EMPTY)
+        }
+        #[cfg(not(feature = "crypto-aws-lc-rs"))]
+        {
+            false
+        }
+    }))
+    .unwrap_or(false)
+}
+
 /// Returns the last error message recorded on the calling thread as a NUL-terminated UTF-8 string.
 ///
 /// Returns an empty string `""` if no error has occurred on this thread. The returned pointer is
@@ -689,7 +731,71 @@ pub extern "C" fn rtci_config_new() -> *mut RtciConfig {
     clear_last_error();
     Box::into_raw(Box::new(RtciConfig {
         ice_servers: Vec::new(),
+        cnsa_2_0: None,
+        require_fips: false,
     }))
+}
+
+/// Locks peer connections created from `cfg` to the NSA CNSA 2.0 compliance profile:
+/// DTLS 1.3 only, `TLS_AES_256_GCM_SHA384`, `SRTP_AEAD_AES_256_GCM`, `sha-384` SDP
+/// fingerprints, `ML-DSA-87` (plus `ECDSA-P384-SHA384` when `strict_pqc_auth` is `false`), and
+/// `SecP384r1MLKEM1024` (or pure FIPS 203 `MLKEM1024` when `require_pure_pqc_kex` is `true`).
+///
+/// Requires `rtci-c` to be compiled with the `crypto-aws-lc-rs` (or `crypto-aws-lc-fips`)
+/// feature; otherwise [`rtci_pc_new`] returns `NULL` with a descriptive [`rtci_last_error`].
+///
+/// # Safety
+///
+/// `cfg` must be a valid pointer returned by [`rtci_config_new`].
+// SAFETY: Exported C ABI symbol with a unique `rtci_` prefix.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rtci_config_set_cnsa_2_0(
+    cfg: *mut RtciConfig,
+    strict_pqc_auth: bool,
+    require_pure_pqc_kex: bool,
+) -> RtciStatus {
+    run_ffi(|| {
+        if cfg.is_null() {
+            set_last_error("null pointer for `cfg`");
+            return RtciStatus::RtciErrNull;
+        }
+        // SAFETY: `cfg` was checked non-null and caller guarantees exclusive access.
+        let config = unsafe { &mut *cfg };
+        config.cnsa_2_0 = Some(
+            Cnsa20Policy::transitional()
+                .with_require_pqc_auth(strict_pqc_auth)
+                .with_require_pure_pqc_kex(require_pure_pqc_kex),
+        );
+        clear_last_error();
+        RtciStatus::RtciOk
+    })
+}
+
+/// Requires FIPS 140-3 mode (`crypto-aws-lc-fips`) for peer connections created from `cfg`.
+///
+/// When `require` is `true`, [`rtci_pc_new`] fails closed (returns `NULL`) unless
+/// [`rtci_is_fips_mode`] returns `true`.
+///
+/// # Safety
+///
+/// `cfg` must be a valid pointer returned by [`rtci_config_new`].
+// SAFETY: Exported C ABI symbol with a unique `rtci_` prefix.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rtci_config_set_require_fips(
+    cfg: *mut RtciConfig,
+    require: bool,
+) -> RtciStatus {
+    run_ffi(|| {
+        if cfg.is_null() {
+            set_last_error("null pointer for `cfg`");
+            return RtciStatus::RtciErrNull;
+        }
+        // SAFETY: `cfg` was checked non-null and caller guarantees exclusive access.
+        let config = unsafe { &mut *cfg };
+        config.require_fips = require;
+        clear_last_error();
+        RtciStatus::RtciOk
+    })
 }
 
 /// Adds one or more STUN, TURN, or TURNS server URLs (with optional credentials) to `cfg`.
@@ -793,14 +899,31 @@ pub unsafe extern "C" fn rtci_pc_new(
     now_us: u64,
 ) -> *mut RtciPeerConnection {
     let result = catch_unwind(AssertUnwindSafe(|| {
-        let rtc_cfg: RTCConfiguration = if cfg.is_null() {
-            RTCConfigurationBuilder::new().build()
+        let (rtc_cfg, setting_engine) = if cfg.is_null() {
+            (
+                RTCConfigurationBuilder::new().build(),
+                SettingEngineBuilder::new().build(),
+            )
         } else {
             // SAFETY: Caller guarantees `cfg` is a valid `RtciConfig` pointer when non-null.
             let c = unsafe { &*cfg };
-            RTCConfigurationBuilder::new()
+            let rtc_cfg = RTCConfigurationBuilder::new()
                 .with_ice_servers(c.ice_servers.clone())
-                .build()
+                .build();
+            let mut sb = SettingEngineBuilder::new();
+            if let Some(policy) = c.cnsa_2_0 {
+                #[cfg(feature = "crypto-aws-lc-rs")]
+                {
+                    sb = sb.with_crypto_provider(std::sync::Arc::new(
+                        rtci::crypto::providers::AwsLcRsProvider::new(),
+                    ));
+                }
+                sb = sb.with_cnsa_2_0(policy);
+            }
+            if c.require_fips {
+                sb = sb.with_require_fips(true);
+            }
+            (rtc_cfg, sb.build())
         };
 
         let mut media_engine = MediaEngine::default();
@@ -819,6 +942,7 @@ pub unsafe extern "C" fn rtci_pc_new(
         let origin_instant = base_instant();
         match RTCPeerConnectionBuilder::new()
             .with_configuration(rtc_cfg)
+            .with_setting_engine(setting_engine)
             .with_media_engine(media_engine)
             .with_interceptor_registry(registry)
             .build(origin_instant)
@@ -2922,6 +3046,89 @@ mod tests {
             assert_eq!(rtci_pc_close(pc_b), RtciStatus::RtciOk);
             rtci_pc_free(pc_a);
             rtci_pc_free(pc_b);
+        }
+    }
+
+    #[test]
+    fn fips_and_cnsa_2_0_ffi_controls() {
+        // SAFETY: All pointers passed below are either explicitly tested for NULL rejection or
+        // allocated by `rtci_config_new` / `rtci_pc_new` and freed before returning.
+        unsafe {
+            assert_eq!(rtci_is_fips_mode(), rtci::crypto::providers::is_fips_mode());
+            assert_eq!(
+                rtci_fips_self_test_passed(),
+                rtci::crypto::providers::is_fips_mode()
+            );
+
+            // Null checks.
+            assert_eq!(
+                rtci_config_set_cnsa_2_0(ptr::null_mut(), true, true),
+                RtciStatus::RtciErrNull
+            );
+            assert_eq!(
+                rtci_config_set_require_fips(ptr::null_mut(), true),
+                RtciStatus::RtciErrNull
+            );
+
+            // Fail-closed require_fips check on non-FIPS builds.
+            let cfg_fips = rtci_config_new();
+            assert!(!cfg_fips.is_null());
+            assert_eq!(
+                rtci_config_set_require_fips(cfg_fips, true),
+                RtciStatus::RtciOk
+            );
+            let pc_fips = rtci_pc_new(cfg_fips, 0);
+            if rtci_is_fips_mode() {
+                assert!(!pc_fips.is_null());
+                rtci_pc_free(pc_fips);
+            } else {
+                assert!(pc_fips.is_null());
+                let err = CStr::from_ptr(rtci_last_error()).to_str().unwrap();
+                assert!(err.contains("FIPS 140-3"), "unexpected error: {err}");
+            }
+            rtci_config_free(cfg_fips);
+
+            // CNSA 2.0 pure PQC config succeeds when crypto-aws-lc-rs is enabled and fails
+            // cleanly otherwise.
+            let cfg_cnsa = rtci_config_new();
+            assert_eq!(
+                rtci_config_set_cnsa_2_0(cfg_cnsa, true, true),
+                RtciStatus::RtciOk
+            );
+            let pc_cnsa = rtci_pc_new(cfg_cnsa, 0);
+            #[cfg(feature = "crypto-aws-lc-rs")]
+            {
+                assert!(!pc_cnsa.is_null(), "CNSA 2.0 pure PQC pc_new failed");
+                let mut dc_id: u64 = 0;
+                assert_eq!(
+                    rtci_pc_create_data_channel(pc_cnsa, c"cnsa".as_ptr(), true, 0, &mut dc_id),
+                    RtciStatus::RtciOk
+                );
+                let mut offer_len: usize = 0;
+                assert_eq!(
+                    rtci_pc_create_offer(pc_cnsa, ptr::null_mut(), 0, &mut offer_len),
+                    RtciStatus::RtciErrBufferTooSmall
+                );
+                let mut offer_buf = vec![0 as c_char; offer_len + 1];
+                assert_eq!(
+                    rtci_pc_create_offer(
+                        pc_cnsa,
+                        offer_buf.as_mut_ptr(),
+                        offer_buf.len(),
+                        &mut offer_len
+                    ),
+                    RtciStatus::RtciOk
+                );
+                let sdp = CStr::from_ptr(offer_buf.as_ptr()).to_str().unwrap();
+                assert!(sdp.contains("a=fingerprint:sha-384 "));
+                assert!(!sdp.contains("a=fingerprint:sha-256 "));
+                rtci_pc_free(pc_cnsa);
+            }
+            #[cfg(not(feature = "crypto-aws-lc-rs"))]
+            {
+                assert!(pc_cnsa.is_null());
+            }
+            rtci_config_free(cfg_cnsa);
         }
     }
 }

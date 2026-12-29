@@ -2557,3 +2557,103 @@ fn metrics_to_prometheus_formats_counters_and_gauges() {
     assert!(inactive.contains("rtci_turn_active_allocations 0\n"));
     assert!(inactive.contains("rtci_turn_draining 0\n"));
 }
+
+#[test]
+fn require_sha256_auth_advertises_sha256_only_and_rejects_md5_and_sha1() {
+    let mut h = Harness::standard();
+    h.server = h.server.with_require_sha256_auth(true);
+
+    // 1. Unauthenticated Allocate gets 401 advertising ONLY SHA-256 in PASSWORD-ALGORITHMS.
+    let mut unauth = Message::new();
+    unauth
+        .build(&[
+            Box::new(MessageType::new(METHOD_ALLOCATE, CLASS_REQUEST)),
+            Box::new(TransactionId::new()),
+            Box::new(RequestedTransport {
+                protocol: PROTO_UDP,
+            }),
+        ])
+        .unwrap();
+    let (challenge, _) = h.exchange_raw(&unauth.raw);
+    assert_eq!(code_of(&challenge), Some(401));
+    let mut pas = PasswordAlgorithms::default();
+    pas.get_from(&challenge)
+        .expect("PASSWORD-ALGORITHMS present");
+    assert_eq!(
+        pas.0,
+        vec![PasswordAlgorithm::new(PASSWORD_ALGORITHM_SHA256)],
+        "strict SHA-256 mode must never advertise MD5"
+    );
+    let nonce = TextAttribute::get_from_as(&challenge, ATTR_NONCE)
+        .unwrap()
+        .text;
+
+    // 2. Legacy MD5 + HMAC-SHA1 request is rejected with 401.
+    let md5_key = long_term_key(
+        PASSWORD_ALGORITHM_MD5,
+        "alice",
+        REALM,
+        "wonderland",
+        provider().crypto(),
+    )
+    .unwrap();
+    let mut legacy = Message::new();
+    legacy
+        .build(&[
+            Box::new(MessageType::new(METHOD_ALLOCATE, CLASS_REQUEST)),
+            Box::new(TransactionId::new()),
+            Box::new(RequestedTransport {
+                protocol: PROTO_UDP,
+            }),
+            Box::new(TextAttribute::new(ATTR_USERNAME, "alice".to_owned())),
+            Box::new(TextAttribute::new(ATTR_REALM, REALM.to_owned())),
+            Box::new(TextAttribute::new(ATTR_NONCE, nonce.clone())),
+            Box::new(MessageIntegrity::new_raw_integrity_with_provider(
+                md5_key,
+                provider().crypto(),
+            )),
+            Box::new(FINGERPRINT),
+        ])
+        .unwrap();
+    let (legacy_resp, _) = h.exchange_raw(&legacy.raw);
+    assert_eq!(
+        code_of(&legacy_resp),
+        Some(401),
+        "legacy MD5/SHA1 request must be rejected in strict SHA-256 mode"
+    );
+
+    // 3. RFC 8489 SHA-256 + MESSAGE-INTEGRITY-SHA256 succeeds and opens a relay!
+    let sha256_key = long_term_key(
+        PASSWORD_ALGORITHM_SHA256,
+        "alice",
+        REALM,
+        "wonderland",
+        provider().crypto(),
+    )
+    .unwrap();
+    let mut strict_req = Message::new();
+    strict_req
+        .build(&[
+            Box::new(MessageType::new(METHOD_ALLOCATE, CLASS_REQUEST)),
+            Box::new(TransactionId::new()),
+            Box::new(RequestedTransport {
+                protocol: PROTO_UDP,
+            }),
+            Box::new(TextAttribute::new(ATTR_USERNAME, "alice".to_owned())),
+            Box::new(TextAttribute::new(ATTR_REALM, REALM.to_owned())),
+            Box::new(TextAttribute::new(ATTR_NONCE, nonce)),
+            Box::new(PasswordAlgorithm::new(PASSWORD_ALGORITHM_SHA256)),
+            Box::new(MessageIntegritySha256::new_raw(
+                sha256_key,
+                provider().crypto(),
+            )),
+            Box::new(FINGERPRINT),
+        ])
+        .unwrap();
+    h.server.handle_client(h.now, h.tuple, &strict_req.raw);
+    let outs = h.drain();
+    assert!(
+        outs.iter().any(|o| matches!(o, Output::OpenRelay { .. })),
+        "SHA-256 authenticated Allocate must succeed in strict SHA-256 mode, got {outs:?}"
+    );
+}

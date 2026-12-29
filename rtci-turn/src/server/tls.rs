@@ -190,6 +190,49 @@ pub enum TlsError {
     /// Underlying I/O error while reading or writing a TURN stream.
     #[error("TURN stream I/O error: {0}")]
     StreamIo(#[from] io::Error),
+
+    /// Failed to read the client CA trust store PEM file for mutual TLS (mTLS).
+    #[error("failed to read mTLS client CA file {path}: {source}")]
+    ClientCaRead {
+        /// Path to the PEM client CA bundle.
+        path: PathBuf,
+        /// Underlying I/O error.
+        #[source]
+        source: io::Error,
+    },
+
+    /// Failed to decode PEM certificates from the mTLS client CA file.
+    #[error("failed to parse PEM certificates in mTLS client CA file {path}: {source}")]
+    ClientCaPem {
+        /// Path to the PEM client CA bundle.
+        path: PathBuf,
+        /// Underlying PEM parse error.
+        #[source]
+        source: rustls::pki_types::pem::Error,
+    },
+
+    /// The mTLS client CA bundle parsed cleanly but contained zero trust anchors.
+    #[error("mTLS client CA file {0} contained no PEM certificates")]
+    EmptyClientCaStore(PathBuf),
+
+    /// Failed to construct the `rustls` WebPKI client certificate verifier for mTLS.
+    #[error("failed to construct mTLS client certificate verifier: {0}")]
+    ClientVerifier(#[source] rustls::server::VerifierBuilderError),
+
+    /// FIPS 140-3 mode was required (`TlsServerConfig::with_require_fips(true)`) on a non-FIPS
+    /// build.
+    #[error(
+        "FIPS 140-3 mode is required (with_require_fips(true)), but the active build is not \
+         running a FIPS-validated crypto module (enable crypto-aws-lc-fips)"
+    )]
+    FipsRequired,
+
+    /// CNSA 2.0 TLS 1.3 profile was requested (`TlsServerConfig::with_cnsa_2_0()`), but the
+    /// active `rustls::crypto::CryptoProvider` does not expose `TLS13_AES_256_GCM_SHA384`.
+    #[error(
+        "CNSA 2.0 TURN-over-TLS requires a rustls CryptoProvider supporting TLS13_AES_256_GCM_SHA384"
+    )]
+    Cnsa20Unsupported,
 }
 
 /// Configuration for [`TurnTlsAcceptor`] and [`TurnTlsListeners`].
@@ -220,6 +263,10 @@ pub struct TlsServerConfig {
     handshake_rate_per_second: u32,
     handshake_max_sources: usize,
     crypto_provider: Option<Arc<CryptoProvider>>,
+    tls13_only: bool,
+    cnsa_2_0: bool,
+    client_ca_pem_path: Option<PathBuf>,
+    require_fips: bool,
 }
 
 impl fmt::Debug for TlsServerConfig {
@@ -242,6 +289,10 @@ impl fmt::Debug for TlsServerConfig {
                 "has_custom_crypto_provider",
                 &self.crypto_provider.is_some(),
             )
+            .field("tls13_only", &self.tls13_only)
+            .field("cnsa_2_0", &self.cnsa_2_0)
+            .field("client_ca_pem_path", &self.client_ca_pem_path)
+            .field("require_fips", &self.require_fips)
             .finish()
     }
 }
@@ -268,6 +319,10 @@ impl TlsServerConfig {
             handshake_rate_per_second: DEFAULT_HANDSHAKE_RATE_PER_SECOND,
             handshake_max_sources: DEFAULT_HANDSHAKE_MAX_SOURCES,
             crypto_provider: None,
+            tls13_only: false,
+            cnsa_2_0: false,
+            client_ca_pem_path: None,
+            require_fips: false,
         }
     }
 
@@ -374,11 +429,79 @@ impl TlsServerConfig {
         self
     }
 
+    /// Restricts TURN-over-TLS connections to TLS 1.3 only (refuses TLS 1.2 handshakes).
+    #[must_use]
+    pub fn with_tls13_only(mut self, enabled: bool) -> Self {
+        self.tls13_only = enabled;
+        self
+    }
+
+    /// Locks TURN-over-TLS to the NSA CNSA 2.0 transport profile:
+    ///
+    /// - TLS 1.3 only (hard-refuses TLS 1.2).
+    /// - `TLS13_AES_256_GCM_SHA384` cipher suite only (drops AES-128 and ChaCha20-Poly1305).
+    /// - Preserves any custom CNSA 2.0 / post-quantum key-exchange groups configured via
+    ///   [`with_crypto_provider`](Self::with_crypto_provider) (or the provider's strongest
+    ///   available PQ/P-384 groups when using the default provider).
+    #[must_use]
+    pub fn with_cnsa_2_0(mut self) -> Self {
+        self.tls13_only = true;
+        self.cnsa_2_0 = true;
+        self
+    }
+
+    /// Enables mutual TLS (mTLS) client-certificate authentication (for example DoD PKI /
+    /// federal enterprise CA chains) by requiring every `turns:` client to present a valid
+    /// certificate chaining to one of the PEM trust anchors in `path`.
+    #[must_use]
+    pub fn with_client_ca_pem_path(mut self, path: impl Into<PathBuf>) -> Self {
+        self.client_ca_pem_path = Some(path.into());
+        self
+    }
+
+    /// Fails closed in [`TurnTlsAcceptor::new`] unless the binary was built with a FIPS 140-3
+    /// validated cryptographic module (`crypto-aws-lc-fips`) and
+    /// `crypto::providers::is_fips_mode()` returns `true`.
+    #[must_use]
+    pub fn with_require_fips(mut self, require: bool) -> Self {
+        self.require_fips = require;
+        self
+    }
+
     fn resolve_crypto_provider(&self) -> Result<Arc<CryptoProvider>, TlsError> {
-        if let Some(provider) = &self.crypto_provider {
-            return Ok(Arc::clone(provider));
+        let base = if let Some(provider) = &self.crypto_provider {
+            Arc::clone(provider)
+        } else {
+            default_rustls_crypto_provider()?
+        };
+        if !self.cnsa_2_0 {
+            return Ok(base);
         }
-        default_rustls_crypto_provider()
+        let mut restricted = (*base).clone();
+        restricted
+            .cipher_suites
+            .retain(|suite| suite.suite() == rustls::CipherSuite::TLS13_AES_256_GCM_SHA384);
+        if restricted.cipher_suites.is_empty() {
+            return Err(TlsError::Cnsa20Unsupported);
+        }
+        // Prefer any post-quantum or P-384 groups if present; drop weaker P-256 / X25519
+        // curves when stronger CNSA-aligned groups are available.
+        let strong_groups: Vec<_> = restricted
+            .kx_groups
+            .iter()
+            .copied()
+            .filter(|g| {
+                let code = u16::from(g.name());
+                matches!(
+                    code,
+                    0x0202 | 0x11ed | 0x11ec | 0x0018 /* MLKEM1024, SecP384r1MLKEM1024, X25519MLKEM768, secp384r1 */
+                )
+            })
+            .collect();
+        if !strong_groups.is_empty() {
+            restricted.kx_groups = strong_groups;
+        }
+        Ok(Arc::new(restricted))
     }
 }
 
@@ -952,17 +1075,54 @@ impl TurnTlsAcceptor {
     /// Builds a [`TurnTlsAcceptor`] from `config`, loading and validating the PEM cert/key pair
     /// immediately.
     pub fn new(config: &TlsServerConfig) -> Result<Self, TlsError> {
+        if config.require_fips && !crypto::providers::is_fips_mode() {
+            return Err(TlsError::FipsRequired);
+        }
         let provider = config.resolve_crypto_provider()?;
         let resolver = Arc::new(ReloadableCertResolver::from_pem_files(
             &config.tls_cert_path,
             &config.tls_key_path,
             Arc::clone(&provider),
         )?);
-        let mut server_cfg = rustls::ServerConfig::builder_with_provider(provider)
-            .with_safe_default_protocol_versions()
-            .map_err(TlsError::TlsConfig)?
-            .with_no_client_auth()
-            .with_cert_resolver(Arc::clone(&resolver) as Arc<dyn ResolvesServerCert>);
+        let builder = rustls::ServerConfig::builder_with_provider(Arc::clone(&provider));
+        let builder = if config.tls13_only {
+            builder.with_protocol_versions(&[&rustls::version::TLS13])
+        } else {
+            builder.with_safe_default_protocol_versions()
+        }
+        .map_err(TlsError::TlsConfig)?;
+        let mut server_cfg = if let Some(ca_path) = &config.client_ca_pem_path {
+            let ca_bytes = std::fs::read(ca_path).map_err(|source| TlsError::ClientCaRead {
+                path: ca_path.clone(),
+                source,
+            })?;
+            let ca_certs: Vec<CertificateDer<'static>> = CertificateDer::pem_slice_iter(&ca_bytes)
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|source| TlsError::ClientCaPem {
+                    path: ca_path.clone(),
+                    source,
+                })?;
+            if ca_certs.is_empty() {
+                return Err(TlsError::EmptyClientCaStore(ca_path.clone()));
+            }
+            let mut roots = rustls::RootCertStore::empty();
+            for cert in ca_certs {
+                roots.add(cert).map_err(TlsError::TlsConfig)?;
+            }
+            let client_verifier = rustls::server::WebPkiClientVerifier::builder_with_provider(
+                Arc::new(roots),
+                Arc::clone(&provider),
+            )
+            .build()
+            .map_err(TlsError::ClientVerifier)?;
+            builder
+                .with_client_cert_verifier(client_verifier)
+                .with_cert_resolver(Arc::clone(&resolver) as Arc<dyn ResolvesServerCert>)
+        } else {
+            builder
+                .with_no_client_auth()
+                .with_cert_resolver(Arc::clone(&resolver) as Arc<dyn ResolvesServerCert>)
+        };
         server_cfg.alpn_protocols = config.alpn_protocols.clone();
         let rustls_config = Arc::new(server_cfg);
         let acceptor = TlsAcceptor::from(Arc::clone(&rustls_config));

@@ -809,7 +809,7 @@ struct Channel {
 
 #[derive(Clone)]
 struct UserKeys {
-    md5: SecretVec,
+    md5: Option<SecretVec>,
     sha256: Option<SecretVec>,
 }
 
@@ -1167,6 +1167,7 @@ pub struct Server {
     mobility_enabled: bool,
     pending_allocation_timeout: Duration,
     password_algorithms: bool,
+    require_sha256_auth: bool,
     username_anonymity: bool,
     dont_fragment: bool,
     max_tcp_per_allocation: usize,
@@ -1215,18 +1216,22 @@ impl Server {
         for (name, secret) in &config.credentials.users {
             let keys = match secret {
                 UserSecret::Key(key) => UserKeys {
-                    md5: key.clone(),
+                    md5: Some(key.clone()),
                     sha256: None,
                 },
                 UserSecret::Password(password) => {
                     let password = std::str::from_utf8(password.as_ref())?;
-                    let md5 = SecretVec::new(long_term_key(
+                    // Derive MD5 opportunistically so strict FIPS providers that disable MD5
+                    // still initialize cleanly for SHA-256 long-term credentials (RFC 8489).
+                    let md5 = long_term_key(
                         PASSWORD_ALGORITHM_MD5,
                         name,
                         &config.realm,
                         password,
                         provider.crypto(),
-                    )?);
+                    )
+                    .ok()
+                    .map(SecretVec::new);
                     let sha256 = SecretVec::new(long_term_key(
                         PASSWORD_ALGORITHM_SHA256,
                         name,
@@ -1308,6 +1313,7 @@ impl Server {
             mobility_enabled: true,
             pending_allocation_timeout: DEFAULT_PENDING_ALLOCATION_TIMEOUT,
             password_algorithms: true,
+            require_sha256_auth: false,
             username_anonymity: false,
             dont_fragment: true,
             max_tcp_per_allocation: DEFAULT_MAX_TCP_PER_ALLOCATION,
@@ -1348,6 +1354,25 @@ impl Server {
     #[must_use]
     pub fn with_password_algorithms(mut self, enabled: bool) -> Self {
         self.password_algorithms = enabled;
+        self
+    }
+
+    /// Enforces FIPS 140-3 / CNSA 2.0 strict SHA-256 STUN/TURN authentication (RFC 8489):
+    ///
+    /// - Advertises only `PASSWORD_ALGORITHM_SHA256` (`0x0002`) in `PASSWORD-ALGORITHMS`
+    ///   challenges (never `MD5`).
+    /// - Rejects any request using MD5 password derivation or legacy HMAC-SHA1
+    ///   `MESSAGE-INTEGRITY` (requiring `MESSAGE-INTEGRITY-SHA256` and
+    ///   `PASSWORD-ALGORITHM = SHA-256`).
+    ///
+    /// Disabled by default (`false`) for compatibility with browsers that still use RFC 5389
+    /// MD5 + HMAC-SHA1 TURN credentials.
+    #[must_use]
+    pub fn with_require_sha256_auth(mut self, enabled: bool) -> Self {
+        self.require_sha256_auth = enabled;
+        if enabled {
+            self.password_algorithms = true;
+        }
         self
     }
 
@@ -2348,6 +2373,13 @@ impl Server {
                 }
             }
         };
+        if self.require_sha256_auth && !message.contains(ATTR_MESSAGE_INTEGRITY_SHA256) {
+            if !self.allow_unauth_response(now, tuple) {
+                return Err(None);
+            }
+            self.metrics.auth_failures += 1;
+            return Err(self.challenge(now, tuple, message, CODE_UNAUTHORIZED));
+        }
         let password_alg = if covered.contains(ATTR_PASSWORD_ALGORITHM) {
             let mut pa = PasswordAlgorithm::default();
             if pa.get_from(&covered).is_err() || !pa.parameters.is_empty() {
@@ -2362,7 +2394,21 @@ impl Server {
                 }
                 return Err(self.error(message, CODE_BAD_REQUEST, None));
             }
+            if self.require_sha256_auth && pa.algorithm != PASSWORD_ALGORITHM_SHA256 {
+                if !self.allow_unauth_response(now, tuple) {
+                    return Err(None);
+                }
+                self.metrics.auth_failures += 1;
+                return Err(self.challenge(now, tuple, message, CODE_UNAUTHORIZED));
+            }
             pa.algorithm
+        } else if self.require_sha256_auth {
+            // Strict SHA-256 mode forbids implicit RFC 5389 MD5 key derivation.
+            if !self.allow_unauth_response(now, tuple) {
+                return Err(None);
+            }
+            self.metrics.auth_failures += 1;
+            return Err(self.challenge(now, tuple, message, CODE_UNAUTHORIZED));
         } else {
             PASSWORD_ALGORITHM_MD5
         };
@@ -2465,9 +2511,12 @@ impl Server {
         username: &str,
         password_alg: u16,
     ) -> Option<(SecretVec, String, bool)> {
+        if self.require_sha256_auth && password_alg != PASSWORD_ALGORITHM_SHA256 {
+            return None;
+        }
         if let Some(keys) = self.user_keys.get(username) {
             let key = match password_alg {
-                PASSWORD_ALGORITHM_MD5 => keys.md5.clone(),
+                PASSWORD_ALGORITHM_MD5 => keys.md5.clone()?,
                 PASSWORD_ALGORITHM_SHA256 => keys.sha256.clone()?,
                 _ => return None,
             };
@@ -2504,10 +2553,15 @@ impl Server {
             Box::new(TextAttribute::new(ATTR_NONCE, nonce)),
         ];
         if features.password_algorithms() {
-            attrs.push(Box::new(PasswordAlgorithms(vec![
-                PasswordAlgorithm::new(PASSWORD_ALGORITHM_SHA256),
-                PasswordAlgorithm::new(PASSWORD_ALGORITHM_MD5),
-            ])));
+            let algs = if self.require_sha256_auth {
+                vec![PasswordAlgorithm::new(PASSWORD_ALGORITHM_SHA256)]
+            } else {
+                vec![
+                    PasswordAlgorithm::new(PASSWORD_ALGORITHM_SHA256),
+                    PasswordAlgorithm::new(PASSWORD_ALGORITHM_MD5),
+                ]
+            };
+            attrs.push(Box::new(PasswordAlgorithms(algs)));
         }
         self.build(
             request.typ.method,

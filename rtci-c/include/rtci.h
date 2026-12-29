@@ -231,6 +231,18 @@ const char *rtci_version(void);
 uint32_t rtci_abi_version(void);
 
 /*
+ Returns `true` when this `rtci-c` binary was built with a FIPS 140-3 validated cryptographic
+ module (`crypto-aws-lc-fips`) and the underlying module reports active FIPS mode.
+ */
+bool rtci_is_fips_mode(void);
+
+/*
+ Returns `true` when this `rtci-c` binary is running in active FIPS 140-3 mode and passes a
+ live SHA-384 cryptographic known-answer self-check on the FIPS provider.
+ */
+bool rtci_fips_self_test_passed(void);
+
+/*
  Returns the last error message recorded on the calling thread as a NUL-terminated UTF-8 string.
 
  Returns an empty string `""` if no error has occurred on this thread. The returned pointer is
@@ -270,6 +282,35 @@ void rtci_event_free_payload(struct RtciEvent *event);
  Release the returned handle with [`rtci_config_free`].
  */
 struct RtciConfig *rtci_config_new(void);
+
+/*
+ Locks peer connections created from `cfg` to the NSA CNSA 2.0 compliance profile:
+ DTLS 1.3 only, `TLS_AES_256_GCM_SHA384`, `SRTP_AEAD_AES_256_GCM`, `sha-384` SDP
+ fingerprints, `ML-DSA-87` (plus `ECDSA-P384-SHA384` when `strict_pqc_auth` is `false`), and
+ `SecP384r1MLKEM1024` (or pure FIPS 203 `MLKEM1024` when `require_pure_pqc_kex` is `true`).
+
+ Requires `rtci-c` to be compiled with the `crypto-aws-lc-rs` (or `crypto-aws-lc-fips`)
+ feature; otherwise [`rtci_pc_new`] returns `NULL` with a descriptive [`rtci_last_error`].
+
+ # Safety
+
+ `cfg` must be a valid pointer returned by [`rtci_config_new`].
+ */
+enum RtciStatus rtci_config_set_cnsa_2_0(struct RtciConfig *cfg,
+                                         bool strict_pqc_auth,
+                                         bool require_pure_pqc_kex);
+
+/*
+ Requires FIPS 140-3 mode (`crypto-aws-lc-fips`) for peer connections created from `cfg`.
+
+ When `require` is `true`, [`rtci_pc_new`] fails closed (returns `NULL`) unless
+ [`rtci_is_fips_mode`] returns `true`.
+
+ # Safety
+
+ `cfg` must be a valid pointer returned by [`rtci_config_new`].
+ */
+enum RtciStatus rtci_config_set_require_fips(struct RtciConfig *cfg, bool require);
 
 /*
  Adds one or more STUN, TURN, or TURNS server URLs (with optional credentials) to `cfg`.
