@@ -1141,3 +1141,204 @@ async fn port_443_alpn_demux_routes_turn_vs_http11() {
 
     srv_task.await.unwrap();
 }
+
+/// `TlsServerConfig::with_cnsa_2_0()` enforces TLS 1.3 only and `TLS13_AES_256_GCM_SHA384`,
+/// rejecting TLS 1.2 clients while accepting TLS 1.3 AES-256-GCM clients.
+#[tokio::test]
+async fn turn_tls_cnsa_2_0_enforces_tls13_and_aes256_gcm() {
+    let cert = generate_self_signed_cert("cnsa.turn.test", "cnsa.turn.test");
+    let dir = TempCertDir::new("cnsa20", &cert);
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().unwrap();
+
+    let acceptor = rtci_turn::server::TurnTlsAcceptor::new(
+        &TlsServerConfig::new(dir.cert_path(), dir.key_path()).with_cnsa_2_0(),
+    )
+    .expect("build CNSA 2.0 acceptor");
+
+    let accept_task = tokio::spawn(async move {
+        // 1. TLS 1.2 client must be rejected.
+        let (s1, _) = listener.accept().await.unwrap();
+        assert!(acceptor.accept(s1).await.is_err());
+
+        // 2. TLS 1.3 client offering AES-256-GCM must succeed with TLS 1.3 + AES-256-GCM.
+        let (s2, _) = listener.accept().await.unwrap();
+        let tls = acceptor.accept(s2).await.expect("TLS 1.3 client accepted");
+        assert_eq!(
+            tls.get_ref().1.protocol_version(),
+            Some(rustls::ProtocolVersion::TLSv1_3)
+        );
+        assert_eq!(
+            tls.get_ref()
+                .1
+                .negotiated_cipher_suite()
+                .map(|cs| cs.suite()),
+            Some(rustls::CipherSuite::TLS13_AES_256_GCM_SHA384)
+        );
+    });
+
+    let mut roots = RootCertStore::empty();
+    roots
+        .add(CertificateDer::from(cert.cert_der.clone()))
+        .unwrap();
+    let provider = default_rustls_crypto_provider().unwrap();
+
+    // 1. TLS 1.2-only client fails.
+    let mut tls12_cfg = rustls::ClientConfig::builder_with_provider(Arc::clone(&provider))
+        .with_protocol_versions(&[&rustls::version::TLS12])
+        .unwrap()
+        .with_root_certificates(roots.clone())
+        .with_no_client_auth();
+    tls12_cfg.alpn_protocols = vec![TURN_TLS_ALPN.to_vec()];
+    let tls12_conn = TlsConnector::from(Arc::new(tls12_cfg));
+    let tcp1 = TcpStream::connect(addr).await.unwrap();
+    assert!(
+        tls12_conn
+            .connect(ServerName::try_from("cnsa.turn.test").unwrap(), tcp1)
+            .await
+            .is_err(),
+        "TLS 1.2 client must be rejected by with_cnsa_2_0()"
+    );
+
+    // 2. TLS 1.3 client succeeds with TLS13_AES_256_GCM_SHA384.
+    let mut tls13_cfg = rustls::ClientConfig::builder_with_provider(provider)
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .unwrap()
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    tls13_cfg.alpn_protocols = vec![TURN_TLS_ALPN.to_vec()];
+    let tls13_conn = TlsConnector::from(Arc::new(tls13_cfg));
+    let tcp2 = TcpStream::connect(addr).await.unwrap();
+    let client_tls = tls13_conn
+        .connect(ServerName::try_from("cnsa.turn.test").unwrap(), tcp2)
+        .await
+        .expect("TLS 1.3 CNSA handshake succeeds");
+    assert_eq!(
+        client_tls
+            .get_ref()
+            .1
+            .negotiated_cipher_suite()
+            .map(|cs| cs.suite()),
+        Some(rustls::CipherSuite::TLS13_AES_256_GCM_SHA384)
+    );
+    drop(client_tls);
+    accept_task.await.unwrap();
+}
+
+/// `TlsServerConfig::with_client_ca_pem_path` enforces mTLS: clients without a cert (or with
+/// an untrusted cert) are rejected, while clients presenting a cert signed by the configured CA
+/// are accepted.
+#[tokio::test]
+async fn turn_tls_mtls_requires_trusted_client_certificate() {
+    use rcgen::{BasicConstraints, IsCa, Issuer};
+    use rustls::pki_types::PrivateKeyDer;
+    use rustls::pki_types::pem::PemObject;
+
+    let server_cert = generate_self_signed_cert("mtls.turn.test", "mtls.turn.test");
+    let dir = TempCertDir::new("mtls", &server_cert);
+
+    // Create a dedicated test CA (simulating a DoD PKI / federal enterprise CA).
+    let mut ca_params = CertificateParams::new(vec![]).unwrap();
+    ca_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+    let mut ca_dn = DistinguishedName::new();
+    ca_dn.push(DnType::CommonName, "Federal Test CA");
+    ca_params.distinguished_name = ca_dn;
+    let ca_key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).unwrap();
+    let ca_cert = ca_params.self_signed(&ca_key).unwrap();
+    let ca_pem_path = dir.dir.join("client-ca.pem");
+    std::fs::write(&ca_pem_path, ca_cert.pem()).unwrap();
+
+    // Issue a client certificate signed by the test CA.
+    let ca_issuer = Issuer::new(ca_params, &ca_key);
+    let mut client_params = CertificateParams::new(vec!["operator.dod.mil".to_owned()]).unwrap();
+    let mut client_dn = DistinguishedName::new();
+    client_dn.push(DnType::CommonName, "operator.dod.mil");
+    client_params.distinguished_name = client_dn;
+    let client_key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).unwrap();
+    let client_cert = client_params.signed_by(&client_key, &ca_issuer).unwrap();
+
+    let acceptor = rtci_turn::server::TurnTlsAcceptor::new(
+        &TlsServerConfig::new(dir.cert_path(), dir.key_path())
+            .with_client_ca_pem_path(&ca_pem_path),
+    )
+    .expect("build mTLS acceptor");
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+
+    let accept_task = tokio::spawn(async move {
+        // 1. Client without cert is rejected.
+        let (s1, _) = listener.accept().await.unwrap();
+        assert!(acceptor.accept(s1).await.is_err());
+
+        // 2. Client with CA-signed cert is accepted.
+        let (s2, _) = listener.accept().await.unwrap();
+        let tls = acceptor.accept(s2).await.expect("mTLS client accepted");
+        assert!(
+            tls.get_ref()
+                .1
+                .peer_certificates()
+                .is_some_and(|c| !c.is_empty())
+        );
+    });
+
+    let mut roots = RootCertStore::empty();
+    roots
+        .add(CertificateDer::from(server_cert.cert_der.clone()))
+        .unwrap();
+    let provider = default_rustls_crypto_provider().unwrap();
+
+    // 1. No client cert -> server rejects handshake (client may fail on connect or first read).
+    let mut no_auth_cfg = rustls::ClientConfig::builder_with_provider(Arc::clone(&provider))
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_root_certificates(roots.clone())
+        .with_no_client_auth();
+    no_auth_cfg.alpn_protocols = vec![TURN_TLS_ALPN.to_vec()];
+    let no_auth_conn = TlsConnector::from(Arc::new(no_auth_cfg));
+    let tcp1 = TcpStream::connect(addr).await.unwrap();
+    if let Ok(mut tls1) = no_auth_conn
+        .connect(ServerName::try_from("mtls.turn.test").unwrap(), tcp1)
+        .await
+    {
+        use tokio::io::AsyncReadExt;
+        let mut buf = [0u8; 8];
+        let _ = tls1.read(&mut buf).await;
+    }
+
+    // 2. Valid CA-signed client cert -> succeeds!
+    let client_key_der =
+        PrivateKeyDer::from_pem_slice(client_key.serialize_pem().as_bytes()).unwrap();
+    let mut mtls_cfg = rustls::ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_root_certificates(roots)
+        .with_client_auth_cert(vec![client_cert.der().clone()], client_key_der)
+        .unwrap();
+    mtls_cfg.alpn_protocols = vec![TURN_TLS_ALPN.to_vec()];
+    let mtls_conn = TlsConnector::from(Arc::new(mtls_cfg));
+    let tcp2 = TcpStream::connect(addr).await.unwrap();
+    let client_tls = mtls_conn
+        .connect(ServerName::try_from("mtls.turn.test").unwrap(), tcp2)
+        .await
+        .expect("mTLS client handshake succeeds");
+    drop(client_tls);
+    accept_task.await.unwrap();
+}
+
+#[test]
+fn turn_tls_require_fips_fails_closed_on_non_fips_build() {
+    let cert = generate_self_signed_cert("fips.turn.test", "fips.turn.test");
+    let dir = TempCertDir::new("fips", &cert);
+    let res = rtci_turn::server::TurnTlsAcceptor::new(
+        &TlsServerConfig::new(dir.cert_path(), dir.key_path()).with_require_fips(true),
+    );
+    if rtci_turn::crypto::providers::is_fips_mode() {
+        assert!(res.is_ok());
+    } else {
+        assert!(matches!(
+            res,
+            Err(rtci_turn::server::TlsError::FipsRequired)
+        ));
+    }
+}

@@ -1595,6 +1595,16 @@ pub(crate) static NOT_GOVERNED: &[NotGoverned] = &[
         note: "NSA CNSA 2.0 compliance profile locking DTLS, SRTP, SDP fingerprints, auto-generated certificates, and TURN-over-TLS/DTLS together; orthogonal to behaviour profiles and off by default",
     },
     NotGoverned {
+        setting: "DtlsSettings::with_require_fips",
+        class: NotGovernedClass::EngineOnly,
+        note: "fail-closed FIPS 140-3 runtime guard requiring crypto::providers::is_fips_mode() (crypto-aws-lc-fips); orthogonal to behaviour profiles and off by default",
+    },
+    NotGoverned {
+        setting: "SettingEngineBuilder::with_require_fips",
+        class: NotGovernedClass::EngineOnly,
+        note: "fail-closed FIPS 140-3 runtime guard requiring crypto::providers::is_fips_mode() (crypto-aws-lc-fips); orthogonal to behaviour profiles and off by default",
+    },
+    NotGoverned {
         setting: "SdpSettings::with_disable_tls_id",
         class: NotGovernedClass::EngineOnly,
         note: "a=tls-id (RFC 8842) is written; libwebrtc writes and reads none (api/webrtc_sdp.cc @ a222406d has no tls-id)",

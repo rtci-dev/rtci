@@ -54,7 +54,7 @@ jobs:
         with:
           tool: cargo-cyclonedx
 
-      - name: Generate CycloneDX 1.5 SBOM, source archive, and SHA256SUMS
+      - name: Generate CycloneDX 1.5 SBOM, CycloneDX 1.6 CBOM, source archive, and SHA256SUMS
         run: |
           cargo generate-lockfile
           cargo cyclonedx --format json --spec-version 1.5 --override-filename rtci-sbom
@@ -63,6 +63,8 @@ jobs:
           fi
           ls -la rtci-sbom* || true
           test -f rtci-sbom.cdx.json
+          python3 scripts/generate-cbom.py --version "${GITHUB_REF_NAME}" --output rtci-cbom.cdx.json
+          test -f rtci-cbom.cdx.json
           git archive --format=tar.gz \
             --prefix="rtci-${GITHUB_REF_NAME}/" \
             -o "rtci-${GITHUB_REF_NAME}-source.tar.gz" \
@@ -70,6 +72,7 @@ jobs:
           sha256sum \
             "rtci-${GITHUB_REF_NAME}-source.tar.gz" \
             rtci-sbom.cdx.json \
+            rtci-cbom.cdx.json \
             > SHA256SUMS
 
       - name: Attest SLSA v1 build provenance
@@ -78,6 +81,7 @@ jobs:
           subject-path: |
             rtci-${{ github.ref_name }}-source.tar.gz
             rtci-sbom.cdx.json
+            rtci-cbom.cdx.json
             SHA256SUMS
 
       - name: Attest CycloneDX SBOM
@@ -98,6 +102,7 @@ jobs:
           files: |
             rtci-${{ github.ref_name }}-source.tar.gz
             rtci-sbom.cdx.json
+            rtci-cbom.cdx.json
             SHA256SUMS
           token: ${{ secrets.GITHUB_TOKEN }}
 

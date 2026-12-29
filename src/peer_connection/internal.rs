@@ -256,11 +256,19 @@ fn validate_cnsa_2_0_settings(
             "CNSA 2.0 forbids insecure verification algorithms",
         ));
     }
-    let required_algs = [
+    let required_kex = if policy.require_pure_pqc_kex {
+        (
+            crypto::CryptoAlgorithm::KeyExchange(crypto::KeyExchangeAlgorithm::MlKem1024),
+            "crypto provider must support FIPS 203 ML-KEM-1024 (use crypto-aws-lc-rs or crypto-aws-lc-fips)",
+        )
+    } else {
         (
             crypto::CryptoAlgorithm::KeyExchange(crypto::KeyExchangeAlgorithm::SecP384r1MlKem1024),
             "crypto provider must support SecP384r1MLKEM1024 (use crypto-aws-lc-rs or crypto-aws-lc-fips)",
-        ),
+        )
+    };
+    let required_algs = [
+        required_kex,
         (
             crypto::CryptoAlgorithm::Aead(crypto::AeadAlgorithm::Aes256Gcm),
             "crypto provider must support AES-256-GCM",
@@ -345,6 +353,11 @@ pub(super) fn new_dtls_transport(
         std::sync::Arc<crate::peer_connection::transport::dtls::resumption::DtlsSessionGroup>,
     >,
 ) -> Result<DtlsTransport> {
+    if setting_engine.dtls.require_fips && !crypto::providers::is_fips_mode() {
+        return Err(Error::Cnsa20PolicyViolation(
+            "FIPS 140-3 mode is required (with_require_fips(true)), but the active build is not running a FIPS-validated crypto module (enable crypto-aws-lc-fips)",
+        ));
+    }
     let mut srtp_protection_profiles = setting_engine.srtp.protection_profiles.clone();
     if let Some(policy) = setting_engine.dtls.cnsa_2_0 {
         if srtp_protection_profiles.is_empty() {
@@ -393,6 +406,7 @@ pub(super) fn new_dtls_transport(
     dtls_transport.require_post_quantum_key_exchange =
         setting_engine.dtls.require_post_quantum_key_exchange;
     dtls_transport.cnsa_2_0 = setting_engine.dtls.cnsa_2_0;
+    dtls_transport.require_fips = setting_engine.dtls.require_fips;
     dtls_transport.set_signature_schemes(setting_engine.dtls.signature_schemes.clone());
     dtls_transport.set_connection_id_length(setting_engine.dtls.connection_id_length);
     dtls_transport.alpn = !setting_engine.dtls.alpn_off;

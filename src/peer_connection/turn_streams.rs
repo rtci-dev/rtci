@@ -3690,6 +3690,9 @@ impl RTCPeerConnection {
         if let Some(policy) = self.setting_engine.dtls.cnsa_2_0 {
             builder = builder.with_cnsa_2_0(policy);
         }
+        if self.setting_engine.dtls.require_fips {
+            builder = builder.with_require_fips(true);
+        }
         if let Some(verifier) = &tls.verifier {
             builder = builder.with_server_cert_verifier(verifier.clone());
         } else if let Some(roots) = &tls.roots {

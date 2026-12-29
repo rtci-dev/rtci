@@ -46,7 +46,8 @@ Master index of all in-repository documentation for **`rtci`**.
 
 | Document | Description |
 | --- | --- |
-| [cnsa-2.0.md](cnsa-2.0.md) | CNSA 2.0 compliance profile (`SecP384r1MLKEM1024`, `TLS_AES_256_GCM_SHA384`), FIPS 140-3 (`crypto-aws-lc-fips`), and FIPS 204 `ML-DSA-87` |
+| [cnsa-2.0.md](cnsa-2.0.md) | CNSA 2.0 compliance profile (pure `ML-KEM-1024` / hybrid `SecP384r1MLKEM1024`, `TLS_AES_256_GCM_SHA384`), FIPS 140-3 (`crypto-aws-lc-fips`), and FIPS 204 `ML-DSA-87` |
+| [federal-compliance.md](federal-compliance.md) | US federal & defense compliance guide: fail-closed FIPS 140-3, air-gapped SCIF vendored builds, CycloneDX 1.6 CBOM, NIST SP 800-53 mapping, and `rtci-gov` |
 | [key-erasure.md](key-erasure.md) | Heap and stack secret-key erasure guarantees and tests across `rtci-dtls`, `rtci-srtp`, and `rtci-crypto` |
 | [memory-safety.md](memory-safety.md) | Workspace `unsafe` inventory, `#![forbid(unsafe_code)]` core enforcement, Miri, and sanitizer coverage |
 | [randomness-audit.md](randomness-audit.md) | Audit of CSPRNG usage and deterministic test seeding across ICE, SCTP, RTCP, and crypto |

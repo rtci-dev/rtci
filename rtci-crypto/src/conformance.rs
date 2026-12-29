@@ -579,6 +579,30 @@ pub fn assert_key_exchange_respond(crypto: &dyn RTCCrypto) {
             ciphertext_at: 97,
         },
     );
+    // Standalone pure ML-KEM-1024 (FIPS 203, draft-ietf-tls-mlkem, 0x0202):
+    // 1568-byte encapsulation key, 1568-byte ciphertext, 32-byte shared secret.
+    if crypto.supports(CryptoAlgorithm::KeyExchange(
+        KeyExchangeAlgorithm::MlKem1024,
+    )) {
+        let initiator = crypto
+            .start_key_exchange(KeyExchangeAlgorithm::MlKem1024)
+            .expect("start ML-KEM-1024");
+        assert_eq!(initiator.algorithm(), KeyExchangeAlgorithm::MlKem1024);
+        assert_eq!(initiator.public_key().len(), 1568);
+        assert!(initiator.classical_component().is_none());
+        let (ct, responder_secret) = crypto
+            .key_exchange_respond(KeyExchangeAlgorithm::MlKem1024, initiator.public_key())
+            .expect("respond ML-KEM-1024");
+        assert_eq!(ct.len(), 1568);
+        assert_eq!(responder_secret.as_ref().len(), 32);
+        let initiator_secret = initiator.complete(&ct).expect("complete ML-KEM-1024");
+        assert_eq!(initiator_secret.as_ref(), responder_secret.as_ref());
+        // Short share rejected.
+        assert!(matches!(
+            crypto.key_exchange_respond(KeyExchangeAlgorithm::MlKem1024, &[0u8; 100]),
+            Err(CryptoError::InvalidPublicKey)
+        ));
+    }
 }
 
 /// The lengths of a hybrid group's shares and secret.

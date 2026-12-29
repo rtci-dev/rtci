@@ -69,6 +69,7 @@ pub struct DtlsSettings {
     pub(crate) prefer_post_quantum_1024: bool,
     pub(crate) require_post_quantum_key_exchange: bool,
     pub(crate) cnsa_2_0: Option<Cnsa20Policy>,
+    pub(crate) require_fips: bool,
     pub(crate) connection_id_length: Option<usize>,
     /// `true` when ALPN is turned off.
     pub(crate) alpn_off: bool,
@@ -509,6 +510,15 @@ impl DtlsSettings {
         self.require_post_quantum_key_exchange = true;
         self.disable_certificate_fingerprint_verification = false;
         self.allow_insecure_verification_algorithm = false;
+        self
+    }
+
+    /// Fails closed during peer connection construction and DTLS handshake startup unless the
+    /// binary was compiled with a FIPS 140-3 validated cryptographic module
+    /// (`crypto-aws-lc-fips`) and its power-on self-tests report active FIPS mode
+    /// (`crypto::providers::is_fips_mode()`).
+    pub fn with_require_fips(mut self, require: bool) -> Self {
+        self.require_fips = require;
         self
     }
 

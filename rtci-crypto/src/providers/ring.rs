@@ -121,7 +121,8 @@ impl RTCCrypto for RingCrypto {
                         | KeyExchangeAlgorithm::P384
                         | KeyExchangeAlgorithm::X25519
                         | KeyExchangeAlgorithm::X25519MlKem768
-                        | KeyExchangeAlgorithm::SecP384r1MlKem1024,
+                        | KeyExchangeAlgorithm::SecP384r1MlKem1024
+                        | KeyExchangeAlgorithm::MlKem1024,
                 )
                 | CryptoAlgorithm::Signature(
                     SignatureScheme::Ed25519
@@ -253,6 +254,9 @@ impl RTCCrypto for RingCrypto {
         }
         if algorithm == KeyExchangeAlgorithm::SecP384r1MlKem1024 {
             return RingP384MlKem1024KeyExchange::respond_with(peer_share, ring_rng().get());
+        }
+        if algorithm == KeyExchangeAlgorithm::MlKem1024 {
+            return RingMlKem1024KeyExchange::respond_with(peer_share, ring_rng().get());
         }
         let exchange = self.start_key_exchange(algorithm)?;
         let share = exchange.public_key().to_vec();
@@ -588,6 +592,9 @@ impl RingKeyExchange {
             KeyExchangeAlgorithm::X25519MlKem768 => return RingHybridKeyExchange::start_with(rng),
             KeyExchangeAlgorithm::SecP384r1MlKem1024 => {
                 return RingP384MlKem1024KeyExchange::start_with(rng);
+            }
+            KeyExchangeAlgorithm::MlKem1024 => {
+                return RingMlKem1024KeyExchange::start_with(rng);
             }
         };
         let private_key = agreement::EphemeralPrivateKey::generate(backend_algorithm, rng)
@@ -943,6 +950,74 @@ impl ActiveKeyExchange for RingP384MlKem1024KeyExchange {
     }
 }
 
+/// Pure (non-hybrid) FIPS 203 ML-KEM-1024 (`draft-ietf-tls-mlkem`, code point `0x0202`) on
+/// RustCrypto's `ml-kem`. Encapsulation key: 1,568 bytes; ciphertext: 1,568 bytes; shared
+/// secret: 32 bytes.
+struct RingMlKem1024KeyExchange {
+    decapsulation_key: ml_kem::DecapsulationKey<MlKem1024>,
+    share: Vec<u8>,
+}
+
+impl RingMlKem1024KeyExchange {
+    fn start_with(rng: &dyn SecureRandom) -> Result<Box<dyn ActiveKeyExchange>, CryptoError> {
+        let mut seed = Zeroizing::new(ml_kem::Seed::default());
+        debug_assert_eq!(seed.len(), ML_KEM_768_SEED_LEN);
+        rng.fill(seed.as_mut_slice())
+            .map_err(|_| CryptoError::RandomnessFailed)?;
+        let decapsulation_key = ml_kem::DecapsulationKey::<MlKem1024>::from_seed(*seed);
+        let share = decapsulation_key.encapsulation_key().to_bytes().to_vec();
+        Ok(Box::new(Self {
+            decapsulation_key,
+            share,
+        }))
+    }
+
+    fn respond_with(
+        peer_share: &[u8],
+        rng: &dyn SecureRandom,
+    ) -> Result<(Vec<u8>, SecretVec), CryptoError> {
+        if peer_share.len() != ML_KEM_1024_ENCAPSULATION_KEY_LEN {
+            return Err(CryptoError::InvalidPublicKey);
+        }
+        let encapsulation_key: &ml_kem::Key<ml_kem::EncapsulationKey<MlKem1024>> = peer_share
+            .try_into()
+            .map_err(|_| CryptoError::InvalidPublicKey)?;
+        let encapsulation_key = ml_kem::EncapsulationKey::<MlKem1024>::new(encapsulation_key)
+            .map_err(|_| CryptoError::InvalidPublicKey)?;
+        let mut m = Zeroizing::new(ml_kem::B32::default());
+        debug_assert_eq!(m.len(), ML_KEM_768_ENCAPSULATION_RANDOMNESS_LEN);
+        rng.fill(m.as_mut_slice())
+            .map_err(|_| CryptoError::RandomnessFailed)?;
+        let (ciphertext, mut kem_secret) = encapsulation_key.encapsulate_deterministic(&m);
+        let secret = SecretVec::new(kem_secret.as_slice().to_vec());
+        kem_secret.as_mut_slice().zeroize();
+        Ok((ciphertext.as_slice().to_vec(), secret))
+    }
+}
+
+impl ActiveKeyExchange for RingMlKem1024KeyExchange {
+    fn algorithm(&self) -> KeyExchangeAlgorithm {
+        KeyExchangeAlgorithm::MlKem1024
+    }
+
+    fn public_key(&self) -> &[u8] {
+        &self.share
+    }
+
+    fn complete(self: Box<Self>, peer_share: &[u8]) -> Result<SecretVec, CryptoError> {
+        if peer_share.len() != ML_KEM_1024_CIPHERTEXT_LEN {
+            return Err(CryptoError::InvalidPublicKey);
+        }
+        let ciphertext: &ml_kem::Ciphertext<MlKem1024> = peer_share
+            .try_into()
+            .map_err(|_| CryptoError::InvalidPublicKey)?;
+        let mut kem_secret = self.decapsulation_key.decapsulate(ciphertext);
+        let secret = SecretVec::new(kem_secret.as_slice().to_vec());
+        kem_secret.as_mut_slice().zeroize();
+        Ok(secret)
+    }
+}
+
 enum RingSigningKeyKind {
     Ed25519(signature::Ed25519KeyPair),
     /// ECDSA P-256 with SHA-256 or P-384 with SHA-384: the scheme fixes the curve.
@@ -1213,6 +1288,12 @@ pub fn ring_key_exchange_with_seed(
         let (p384, ml_kem) = seed.split_at(P384_SEED_LEN);
         return RingP384MlKem1024KeyExchange::start_with(&fixed_sequence(&[p384, ml_kem]));
     }
+    if algorithm == KeyExchangeAlgorithm::MlKem1024 {
+        if seed.len() != ML_KEM_768_SEED_LEN {
+            return Err(CryptoError::InvalidPrivateKey);
+        }
+        return RingMlKem1024KeyExchange::start_with(&fixed_slice(seed));
+    }
     RingKeyExchange::start_with(algorithm, &fixed_slice(seed))
 }
 
@@ -1241,6 +1322,12 @@ pub fn ring_key_exchange_respond_with_seed(
         }
         let (p384, m) = seed.split_at(P384_SEED_LEN);
         return RingP384MlKem1024KeyExchange::respond_with(peer_share, &fixed_sequence(&[p384, m]));
+    }
+    if algorithm == KeyExchangeAlgorithm::MlKem1024 {
+        if seed.len() != ML_KEM_768_ENCAPSULATION_RANDOMNESS_LEN {
+            return Err(CryptoError::InvalidPrivateKey);
+        }
+        return RingMlKem1024KeyExchange::respond_with(peer_share, &fixed_slice(seed));
     }
     let exchange = RingKeyExchange::start_with(algorithm, &fixed_slice(seed))?;
     let share = exchange.public_key().to_vec();

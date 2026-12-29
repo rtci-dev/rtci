@@ -158,6 +158,13 @@ pub enum KeyExchangeAlgorithm {
     /// sections 4.1 to 4.3; the ECDH part first, unlike X25519MLKEM768). A responder goes
     /// through [`RTCCrypto::key_exchange_respond`](crate::RTCCrypto::key_exchange_respond).
     SecP384r1MlKem1024,
+    /// Standalone pure ML-KEM-1024 (`draft-ietf-tls-mlkem`, FIPS 203, code point `0x0202`):
+    /// pure post-quantum key encapsulation with no classical ECDH share, as preferred by NSA
+    /// CNSA 2.0 for strict National Security Systems. The initiator's share is the 1,568-byte
+    /// ML-KEM-1024 encapsulation key, the responder's is the 1,568-byte ciphertext, and the
+    /// shared secret is 32 bytes. A responder goes through
+    /// [`RTCCrypto::key_exchange_respond`](crate::RTCCrypto::key_exchange_respond).
+    MlKem1024,
 }
 
 /// Signature schemes currently used by DTLS.

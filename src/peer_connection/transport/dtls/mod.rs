@@ -300,6 +300,8 @@ pub(crate) struct DtlsTransport {
     pub(crate) require_post_quantum_key_exchange: bool,
     /// Active NSA CNSA 2.0 compliance policy (`SettingEngineBuilder::with_cnsa_2_0`), if any.
     pub(crate) cnsa_2_0: Option<::dtls::config::Cnsa20Policy>,
+    /// Fail closed unless `crypto::providers::is_fips_mode()` is true.
+    pub(crate) require_fips: bool,
     /// The time a re-keying of this transport needs, measured on the handshake of the
     /// current association: its duration (its round trips and flights, and any
     /// retransmission it took), as much again for the ICE checks of the restart a new
@@ -670,6 +672,7 @@ impl DtlsTransport {
             prefer_post_quantum_1024: false,
             require_post_quantum_key_exchange: false,
             cnsa_2_0: None,
+            require_fips: false,
             rekeying_handshake_time: None,
 
             answering_dtls_role,
@@ -977,7 +980,8 @@ impl DtlsTransport {
             .with_session_store(None)
             .with_dtls12_resumption(false)
             .with_external_psks(vec![])
-            .with_psk_without_key_exchange(false);
+            .with_psk_without_key_exchange(false)
+            .with_require_fips(self.require_fips);
         let builder = if let Some(policy) = self.cnsa_2_0 {
             let mut b = builder.with_cnsa_2_0(policy);
             if let Some(c) = self.cold.as_deref()

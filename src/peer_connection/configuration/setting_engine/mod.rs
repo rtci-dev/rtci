@@ -223,6 +223,12 @@ impl SettingEngine {
         self.dtls.cnsa_2_0
     }
 
+    /// Whether FIPS 140-3 runtime enforcement is enabled via
+    /// [`SettingEngineBuilder::with_require_fips`] or [`DtlsSettings::with_require_fips`].
+    pub fn require_fips(&self) -> bool {
+        self.dtls.require_fips
+    }
+
     /// Returns the ICE transport and candidate-gathering settings.
     pub fn ice(&self) -> &IceSettings {
         &self.ice
@@ -601,6 +607,15 @@ impl SettingEngineBuilder {
     pub fn with_cnsa_2_0(mut self, policy: Cnsa20Policy) -> Self {
         self.0.dtls = self.0.dtls.with_cnsa_2_0(policy);
         self.0.srtp = self.0.srtp.with_cnsa_2_0();
+        self
+    }
+
+    /// Fails closed during [`RTCPeerConnectionBuilder::build`](crate::peer_connection::RTCPeerConnectionBuilder::build)
+    /// and DTLS/TURN-DTLS handshake startup unless the binary was built with a FIPS 140-3
+    /// validated cryptographic module (`crypto-aws-lc-fips`) and its power-on self-tests report
+    /// active FIPS mode (`crypto::providers::is_fips_mode()`).
+    pub fn with_require_fips(mut self, require: bool) -> Self {
+        self.0.dtls = self.0.dtls.with_require_fips(require);
         self
     }
 

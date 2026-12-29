@@ -2848,3 +2848,161 @@ fn cnsa_2_0_refuses_x25519_mlkem768_only_peer() -> Result<()> {
     assert!(pair.client.is_connection_failed(&server_addr()));
     Ok(())
 }
+
+/// Pure (non-hybrid) FIPS 203 `MLKEM1024` (`0x0202`, `draft-ietf-tls-mlkem`) + FIPS 204
+/// `ML-DSA-87` (`0x0906`) mutual-auth handshake over default MTU 1200.
+#[cfg(feature = "crypto-aws-lc-rs")]
+#[test]
+fn cnsa_2_0_strict_pure_pqc_mlkem1024_mldsa87_handshake() -> Result<()> {
+    use crate::cipher_suite::CipherSuiteId;
+    use crate::config::{ClientAuthType, Cnsa20Policy};
+    use crate::crypto::Certificate;
+    use crate::curve::named_curve::NamedCurve;
+
+    let provider: Arc<dyn RTCCryptoProvider> = Arc::new(crypto::providers::AwsLcRsProvider::new());
+    let client_cert = Certificate::generate_self_signed_with_alg(
+        vec!["pure-pqc-client.local".to_owned()],
+        &rcgen::PKCS_ML_DSA_87,
+        provider.crypto(),
+    )?;
+    let server_cert = Certificate::generate_self_signed_with_alg(
+        vec!["pure-pqc-server.local".to_owned()],
+        &rcgen::PKCS_ML_DSA_87,
+        provider.crypto(),
+    )?;
+
+    let client = ConfigBuilder::default()
+        .with_crypto_provider(provider.clone())
+        .with_certificates(vec![client_cert])
+        .with_insecure_skip_verify(true)
+        .with_cnsa_2_0(Cnsa20Policy::strict_pure_pqc())
+        .build(true, None)?;
+    let server = ConfigBuilder::default()
+        .with_crypto_provider(provider)
+        .with_certificates(vec![server_cert])
+        .with_client_auth(ClientAuthType::RequireAnyClientCert)
+        .with_cookie_exchange(false)
+        .with_cnsa_2_0(Cnsa20Policy::strict_pure_pqc())
+        .build(false, None)?;
+
+    assert_eq!(client.local_tls13_groups, vec![NamedCurve::MlKem1024]);
+    assert_eq!(
+        client.local_tls13_key_share_groups,
+        vec![NamedCurve::MlKem1024]
+    );
+    assert_eq!(server.local_tls13_groups, vec![NamedCurve::MlKem1024]);
+    assert_eq!(NamedCurve::MlKem1024.iana_name(), Some("MLKEM1024"));
+    assert_eq!(NamedCurve::from(0x0202), NamedCurve::MlKem1024);
+
+    let mut pair = Pair::with(Arc::new(client), Arc::new(server))?;
+    for _ in 0..32 {
+        let to_server = take(&mut pair.client);
+        let progress_c = !to_server.is_empty();
+        pair.deliver_to_server(to_server);
+
+        let to_client = take(&mut pair.server);
+        let progress_s = !to_client.is_empty();
+        pair.deliver_to_client(to_client);
+
+        if pair.client_complete && pair.server_complete {
+            break;
+        }
+        if !progress_c && !progress_s {
+            let next = match (
+                pair.client.poll_timeout(&server_addr()),
+                pair.server.poll_timeout(&client_addr()),
+            ) {
+                (Some(a), Some(b)) => Some(a.min(b)),
+                (a, b) => a.or(b),
+            };
+            let Some(t) = next else {
+                break;
+            };
+            pair.now = t;
+            let _ = pair.client.handle_timeout(server_addr(), t);
+            let _ = pair.server.handle_timeout(client_addr(), t);
+        }
+    }
+    assert!(
+        pair.client_complete && pair.server_complete,
+        "pure ML-KEM-1024 handshake did not complete (client_error={:?}, server_error={:?})",
+        pair.client_error,
+        pair.server_error
+    );
+
+    let c_state = pair.client.get_connection_state(server_addr()).unwrap();
+    let s_state = pair.server.get_connection_state(client_addr()).unwrap();
+    assert_eq!(c_state.negotiated_version(), Some(DtlsVersion::Dtls1_3));
+    assert_eq!(s_state.negotiated_version(), Some(DtlsVersion::Dtls1_3));
+    assert_eq!(
+        c_state.cipher_suite().unwrap().id(),
+        CipherSuiteId::Tls_Aes_256_Gcm_Sha384
+    );
+    assert_eq!(c_state.key_exchange_group(), Some(NamedCurve::MlKem1024));
+    assert_eq!(s_state.key_exchange_group(), Some(NamedCurve::MlKem1024));
+    assert_eq!(
+        pair.client_sends(b"pure-mlkem1024-payload"),
+        vec![b"pure-mlkem1024-payload".to_vec()]
+    );
+    Ok(())
+}
+
+/// Strict pure-PQC CNSA 2.0 server refuses a hybrid `SecP384r1MLKEM1024`-only client.
+#[cfg(feature = "crypto-aws-lc-rs")]
+#[test]
+fn cnsa_2_0_strict_pure_pqc_refuses_hybrid_only_peer() -> Result<()> {
+    use crate::config::{ClientAuthType, Cnsa20Policy};
+    use crate::crypto::Certificate;
+
+    let provider: Arc<dyn RTCCryptoProvider> = Arc::new(crypto::providers::AwsLcRsProvider::new());
+    let client_cert = Certificate::generate_self_signed_with_alg(
+        vec!["hybrid-client.local".to_owned()],
+        &rcgen::PKCS_ML_DSA_87,
+        provider.crypto(),
+    )?;
+    let server_cert = Certificate::generate_self_signed_with_alg(
+        vec!["pure-pqc-server.local".to_owned()],
+        &rcgen::PKCS_ML_DSA_87,
+        provider.crypto(),
+    )?;
+
+    let hybrid_client = ConfigBuilder::default()
+        .with_crypto_provider(provider.clone())
+        .with_certificates(vec![client_cert])
+        .with_insecure_skip_verify(true)
+        .with_cnsa_2_0(Cnsa20Policy::strict())
+        .build(true, None)?;
+    let pure_server = ConfigBuilder::default()
+        .with_crypto_provider(provider)
+        .with_certificates(vec![server_cert])
+        .with_client_auth(ClientAuthType::RequireAnyClientCert)
+        .with_cookie_exchange(false)
+        .with_cnsa_2_0(Cnsa20Policy::strict_pure_pqc())
+        .build(false, None)?;
+
+    let mut pair = Pair::with(Arc::new(hybrid_client), Arc::new(pure_server))?;
+    pair.run();
+    assert!(!pair.client_complete && !pair.server_complete);
+    assert!(pair.client.is_connection_failed(&server_addr()));
+    Ok(())
+}
+
+/// `ConfigBuilder::with_require_fips(true)` fails closed on non-FIPS builds and succeeds only
+/// when `crypto::providers::is_fips_mode()` is true.
+#[test]
+fn config_builder_require_fips_fails_closed_when_not_fips() {
+    let provider = crypto::default_provider().unwrap();
+    let res = ConfigBuilder::default()
+        .with_crypto_provider(provider)
+        .with_insecure_skip_verify(true)
+        .with_require_fips(true)
+        .build(true, None);
+    if crypto::providers::is_fips_mode() {
+        assert!(res.is_ok(), "expected Ok in FIPS mode, got {res:?}");
+    } else {
+        assert!(
+            matches!(res, Err(Error::Cnsa20PolicyViolation(_))),
+            "expected Cnsa20PolicyViolation when not in FIPS mode, got {res:?}"
+        );
+    }
+}
