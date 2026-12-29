@@ -189,3 +189,14 @@ against every non-compliant configuration or peer:
 
 All positive and negative cases are pinned in `tests/cnsa_2_0_compliance_rtc2rtc.rs`,
 `tests/dtls_mldsa87_certificate_rtc2rtc.rs`, and `rtci-dtls/src/dtls13/handshake_test.rs`.
+
+---
+
+## 6. Federal Compliance, Air-Gapped SCIF Builds, CBOM & `rtci-gov`
+
+For fail-closed `with_require_fips(true)` runtime enforcement, hardened `rtci-turn` relays
+(no-MD5 RFC 8489 SHA-256-only auth + CNSA 2.0 TLS 1.3 + DoD PKI mTLS), `rtci-c` C/C++ FFI
+controls, release-attested CycloneDX 1.6 CBOM generation (`scripts/generate-cbom.py`),
+air-gapped SCIF vendored FIPS builds, and NIST SP 800-53 control mapping, see
+[docs/federal-compliance.md](federal-compliance.md) and the companion
+[`rtci-gov`](https://github.com/rtci-dev/rtci-gov) compliance pack.

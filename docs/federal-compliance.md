@@ -16,6 +16,37 @@ audit trails, runtime CBOM emission, and ATO procurement templates, see the comp
 
 ---
 
+## Architecture & Compliance Boundary
+
+```mermaid
+flowchart TB
+  subgraph App["Federal / Defense Application (Rust or C11/C++17)"]
+    A1["rtci-gov (Optional Compliance Pack — AGPL-3.0-only OR Commercial)"]
+    A1 --> P1["FederalProfile\nCnsa20StrictPurePqc / Hybrid / FedRAMP High"]
+    A1 --> P2["DodPkiVerifier\nX.509 CA Chain · Signed CRL Freshness · OCSP"]
+    A1 --> P3["AuditTrail (NIST SP 800-53 AU-2/AU-3/AU-9)\nSHA-384 Hash-Chained SIEM NDJSON"]
+    A1 --> P4["Runtime CycloneDX 1.6 CBOM Exporter"]
+  end
+
+  subgraph Core["rtci v1.7.0 Core Workspace (31 Crates — MIT OR Apache-2.0)"]
+    C1["rtci / rtci-dtls / rtci-c\nDTLS 1.3 · Pure ML-KEM-1024 (0x0202) · ML-DSA-87 (0x0906)\nSRTP AES-256-GCM · SFrame AES-256-GCM · with_require_fips(true)"]
+    C2["rtci-turn\nturns: TLS 1.3 (AES-256-GCM) · DoD PKI mTLS\nRFC 8489 SHA-256-Only Auth (No MD5 / No SHA-1)"]
+  end
+
+  subgraph Fips["CMVP FIPS 140-3 Cryptographic Module Boundary"]
+    F1["aws-lc-fips-sys (--features crypto-aws-lc-fips)\nAES-256-GCM/CTR/ECB/CBC · SHA-384 · HMAC-SHA-384\nML-KEM-1024 · ML-DSA-87 · P-384 · SP 800-90A DRBG"]
+  end
+
+  P1 --> C1
+  P1 --> C2
+  P2 --> C1
+  P2 --> C2
+  C1 --> F1
+  C2 --> F1
+```
+
+---
+
 ## 1. Fail-Closed FIPS 140-3 & Pure Post-Quantum CNSA 2.0
 
 ### Rust (`rtci` & `rtci-dtls`)
