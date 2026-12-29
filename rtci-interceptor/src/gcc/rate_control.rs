@@ -275,6 +275,25 @@ impl RateController {
     /// arrived to measure, and while it is unknown a decrease holds and an increase is unbounded
     /// by it — there is no meaningful figure to act on.
     pub fn update(&mut self, now: Instant, usage: Usage, received: Option<f64>) -> f64 {
+        self.update_with_alr(now, usage, received, false)
+    }
+
+    /// Like [`Self::update`], with an application-limited (`in_alr`) signal.
+    ///
+    /// When a sender is application-limited (for example, a static remote desktop sending only
+    /// a few kilobits per second while the link carries megabits) and a sudden frame burst
+    /// trips delay overuse, `received` reflects the idle send rate rather than the bottleneck
+    /// capacity. When `application_limited` is `true` and no probe measurement is active,
+    /// back off gently from `self.target` (`beta * target`) and do not record the idle
+    /// `received` rate into the convergence band (which would otherwise trap AIMD in slow
+    /// additive climb near the idle rate).
+    pub fn update_with_alr(
+        &mut self,
+        now: Instant,
+        usage: Usage,
+        received: Option<f64>,
+        application_limited: bool,
+    ) -> f64 {
         self.state = self.state.next(usage);
 
         // Both increases are scaled by the time since the last update, so how often this is
@@ -306,14 +325,18 @@ impl RateController {
                     return self.target;
                 }
                 self.last_decrease = Some(now);
-                // A rate far below the average means the path lost capacity: the old average
-                // describes a path that is gone.
-                if let Some((low, _)) = self.convergence.band()
-                    && received < low
-                {
-                    self.convergence.reset();
+                let alr_guard =
+                    application_limited && self.measured_rate.is_none() && received < self.target;
+                if !alr_guard {
+                    // A rate far below the average means the path lost capacity: the old average
+                    // describes a path that is gone.
+                    if let Some((low, _)) = self.convergence.band()
+                        && received < low
+                    {
+                        self.convergence.reset();
+                    }
+                    self.convergence.on_decrease(received);
                 }
-                self.convergence.on_decrease(received);
                 // What the path delivers is the received rate (`A_hat(i) = beta * R_hat(i)`,
                 // section 5.5), or what a probe measured when the sender has less to send
                 // than that: backing off from the received rate of an application-limited
@@ -334,12 +357,16 @@ impl RateController {
                 // 268 to 100 kbit/s in six reports, 0.3 s, while 213 to 252 kbit/s arrived.)
                 // The measurement only ever lowers the estimate here: over-use does not raise
                 // an estimate that rests on a probe.
-                let decreased = match self.measured_rate {
-                    Some(measured) if received < measured => {
-                        measured.min(self.target) * self.decrease_factor
+                let decreased = if alr_guard {
+                    self.target * self.decrease_factor
+                } else {
+                    match self.measured_rate {
+                        Some(measured) if received < measured => {
+                            measured.min(self.target) * self.decrease_factor
+                        }
+                        Some(_) => (received * self.decrease_factor).min(self.target),
+                        None => received * self.decrease_factor,
                     }
-                    Some(_) => (received * self.decrease_factor).min(self.target),
-                    None => received * self.decrease_factor,
                 };
                 self.target = decreased.clamp(self.min, self.max);
                 if self.measured_rate.is_some() {
@@ -895,5 +922,24 @@ mod tests {
             Some(300_000.0),
         );
         assert_eq!(255_000.0, target.round());
+    }
+
+    /// An application-limited screen-share sender (e.g. idle desktop at 150 kbit/s on a
+    /// 7 Mbit/s link) that hits a transient overuse burst without an active probe must not
+    /// collapse 50x to `0.85 * R_hat` or poison `convergence_band` at the idle rate.
+    #[test]
+    fn alr_overuse_without_probe_backs_off_from_target_and_does_not_poison_convergence() {
+        let epoch = Instant::now();
+        let mut controller = RateController::new(7_000_000.0, MIN, MAX);
+
+        let target = controller.update_with_alr(epoch, Usage::Over, Some(150_000.0), true);
+        assert!(
+            (target - 5_950_000.0).abs() < 1.0,
+            "expected 0.85 * 7 Mbit/s = 5.95 Mbit/s, got {target}"
+        );
+        assert!(
+            controller.convergence_band().is_none(),
+            "idle ALR sample must not trap AIMD in additive crawl"
+        );
     }
 }
