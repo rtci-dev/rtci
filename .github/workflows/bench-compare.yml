@@ -52,7 +52,7 @@ jobs:
   compare:
     name: Compare (${{ inputs.profile || 'quick' }})
     # runners-first: published comparison figures need a machine type anyone can rent and rerun on, alone on its host; our pools share hosts with other jobs (noise) and differ from each other
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, denext-linux-x64]
     timeout-minutes: 360
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0

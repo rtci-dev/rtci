@@ -66,9 +66,11 @@ jobs:
   # secret and no self-hosted runner, so it serves fork pull requests too.
   plan:
     name: plan
-    # runners-first: a few seconds of API calls and Python, no build; not worth a pool slot
-    runs-on: ubuntu-latest
-    if: github.event_name != 'pull_request_target'
+    runs-on: [self-hosted, denext-linux-x64]
+    if: >-
+      github.event_name != 'pull_request_target' &&
+      (github.event_name != 'pull_request' ||
+       github.event.pull_request.head.repo.full_name == github.repository)
     timeout-minutes: 5
     outputs:
       matrix: ${{ steps.plan.outputs.matrix }}
@@ -118,35 +120,10 @@ jobs:
           echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
           echo "mode $mode, fuzz crates $keys"
 
-  runners:
-    name: pick runners
-    runs-on: ubuntu-latest
-    if: >-
-      github.event_name != 'pull_request_target' &&
-      (github.event_name != 'pull_request' ||
-       github.event.pull_request.head.repo.full_name == github.repository)
-    timeout-minutes: 5
-    permissions:
-      actions: read
-    outputs:
-      plan: ${{ steps.pick.outputs.plan }}
-    steps:
-      - id: pick
-        uses: Brainwires/.github/actions/pick-runners@7475d2c4523faa74d428c3607a8fe195c1f782ac # pick-runners
-        with:
-          jobs: >-
-            dtls=linux-x64 srtp=linux-x64 ice=linux-x64 turn=linux-x64 sctp=linux-x64
-            rtp=linux-x64 rtc=linux-x64 stun=linux-x64 rtcp=linux-x64 sdp=linux-x64
-            mdns=linux-x64 datachannel=linux-x64 media=linux-x64 shared=linux-x64
-            sframe=linux-x64 video=linux-x64 ingest=linux-x64 record=linux-x64
-            moq=linux-x64 terminal=linux-x64 turn_ebpf=linux-x64
-          vars: ${{ toJSON(vars) }}
-          runner-token: ${{ secrets.RUNNER_STATUS_TOKEN }}
-
   fuzz:
     name: Fuzz ${{ matrix.name }}
-    needs: [ plan, runners ]
-    runs-on: ${{ fromJSON(needs.runners.outputs.plan || '{}')[matrix.key] || 'ubuntu-latest' }}
+    needs: [ plan ]
+    runs-on: [self-hosted, denext-linux-x64]
     # Self-hosted only for a push, a dispatch or a same-repository pull request; never for
     # pull_request_target.
     if: >-
@@ -177,6 +154,7 @@ jobs:
       # of a crate builds the same binaries. Saved on a push to master only, so the cache holds
       # one copy per crate and pull requests restore master's.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        if: runner.environment == 'github-hosted'
         with:
           workspaces: ${{ matrix.dir }} -> target
           shared-key: fuzz-${{ matrix.crate }}

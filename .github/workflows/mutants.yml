@@ -51,7 +51,7 @@ jobs:
   mutants:
     name: cargo-mutants (${{ inputs.package }})
     # runners-first: a measurement of hours must not hold a self-hosted pool slot the CI train needs (as agent-test.yml and capacity-compare.yml)
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, denext-linux-x64]
     timeout-minutes: 340
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0

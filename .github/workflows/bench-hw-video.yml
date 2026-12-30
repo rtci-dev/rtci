@@ -51,28 +51,10 @@ env:
   CARGO_BUILD_JOBS: 2
 
 jobs:
-  runners:
-    name: Pick macOS arm64 runner
-    if: ${{ (inputs.runner || 'both') != 'ubuntu-latest' }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    permissions:
-      actions: read
-    outputs:
-      plan: ${{ steps.pick.outputs.plan }}
-    steps:
-      - id: pick
-        uses: Brainwires/.github/actions/pick-runners@7475d2c4523faa74d428c3607a8fe195c1f782ac # pick-runners
-        with:
-          jobs: bench_macos=macos-arm64
-          vars: ${{ toJSON(vars) }}
-          runner-token: ${{ secrets.RUNNER_STATUS_TOKEN }}
-
   macos_arm64:
     name: HW/SW Video Matrix (macOS arm64 / VideoToolbox)
-    needs: runners
     if: ${{ (inputs.runner || 'both') != 'ubuntu-latest' && !cancelled() }}
-    runs-on: ${{ fromJSON(needs.runners.outputs.plan || '{}').bench_macos || 'macos-latest' }}
+    runs-on: [self-hosted, denext-macos-arm64]
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -134,8 +116,7 @@ jobs:
   ubuntu_latest:
     name: HW/SW Video Matrix (ubuntu-latest / SW + optional VA-API)
     if: ${{ (inputs.runner || 'both') != 'macos-arm64' }}
-    # runners-first: reproducible Linux software & VA-API probe baseline on ubuntu-latest
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, denext-linux-x64]
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0

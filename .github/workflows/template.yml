@@ -42,31 +42,9 @@ env:
   CARGO_GENERATE_SHA256: 20e5cc64a8bef8e37d657ca49c05f8be4ccda4ff0144ecbacfa694f4e46b791a
 
 jobs:
-  runners:
-    name: pick runners
-    runs-on: ubuntu-latest
-    if: >-
-      github.event_name != 'pull_request_target' &&
-      (github.event_name != 'pull_request' ||
-       github.event.pull_request.head.repo.full_name == github.repository)
-    timeout-minutes: 5
-    permissions:
-      actions: read
-    outputs:
-      plan: ${{ steps.pick.outputs.plan }}
-    steps:
-      - id: pick
-        uses: Brainwires/.github/actions/pick-runners@7475d2c4523faa74d428c3607a8fe195c1f782ac # pick-runners
-        with:
-          jobs: template=linux-x64
-          vars: ${{ toJSON(vars) }}
-          runner-token: ${{ secrets.RUNNER_STATUS_TOKEN }}
-
-  # On our Linux pool first (the runners job's pick), GitHub's ubuntu-latest when it is busy.
   template:
     name: Starter template (generate, check, smoke)
-    needs: runners
-    runs-on: ${{ fromJSON(needs.runners.outputs.plan || '{}').template || 'ubuntu-latest' }}
+    runs-on: [self-hosted, denext-linux-x64]
     # Self-hosted only for a push or a same-repository pull request; never for
     # pull_request_target.
     if: >-

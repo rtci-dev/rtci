@@ -33,7 +33,7 @@ jobs:
   cc-eval:
     name: RFC 8867 CC eval (Chromium vs rtci)
     # GitHub's ubuntu-latest has a rootful Docker daemon required for Linux network namespaces.
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, denext-linux-x64-docker]
     timeout-minutes: 60
     permissions:
       contents: read

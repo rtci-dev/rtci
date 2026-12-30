@@ -48,8 +48,11 @@ jobs:
   # runs no test and none of a pull request's code, so it alone holds `packages: write`.
   image:
     name: environment image (publish)
-    runs-on: ubuntu-latest
-    if: github.event_name == 'push' && github.ref == 'refs/heads/master'
+    runs-on: [self-hosted, denext-linux-x64-docker]
+    if: >-
+      github.event_name == 'push' && github.ref == 'refs/heads/master' &&
+      (github.event_name != 'pull_request' ||
+       github.event.pull_request.head.repo.full_name == github.repository)
     timeout-minutes: 60
     permissions:
       contents: read
@@ -82,9 +85,7 @@ jobs:
   unit:
     name: unit (${{ matrix.shard }}/${{ strategy.job-total }})
     needs: [image]
-    # GitHub's runner, not our docker pool: the topology mounts sysfs inside network namespaces
-    # of a nested container, which a rootless Docker daemon (the pool's, by design) cannot allow.
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, denext-linux-x64-docker]
     # Never for pull_request_target; a fork's pull request uses test_env_fork. The release gate
     # only (see the top of the file); an ordinary pull request runs `layers`.
     if: >-
@@ -178,8 +179,7 @@ jobs:
   layers:
     name: layers (dimpl, rice-proto)
     needs: [image]
-    # runners-first: the environment needs a rootful Docker daemon for its network namespaces, which the docker pool's rootless one cannot give (as the other test-env jobs)
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, denext-linux-x64-docker]
     if: >-
       github.event_name == 'pull_request' &&
       github.event.pull_request.head.repo.full_name == github.repository &&
@@ -203,7 +203,7 @@ jobs:
   env:
     name: env
     needs: [image]
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, denext-linux-x64-docker]
     if: >-
       github.event_name != 'pull_request_target' &&
       (github.event_name != 'pull_request' ||
@@ -228,7 +228,7 @@ jobs:
   interop:
     name: interop (${{ matrix.shard }})
     needs: [image]
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, denext-linux-x64-docker]
     if: >-
       github.event_name != 'pull_request_target' &&
       (github.event_name != 'pull_request' ||
@@ -253,7 +253,7 @@ jobs:
   # Native macOS Safari and iOS Simulator Safari (W3C WebDriver via safaridriver, Roadmap #105).
   interop-macos:
     name: interop (${{ matrix.shard }})
-    runs-on: macos-15
+    runs-on: [self-hosted, denext-macos-arm64]
     if: >-
       github.event_name != 'pull_request_target' &&
       (github.event_name != 'pull_request' ||
@@ -376,7 +376,7 @@ jobs:
   # Native Windows Microsoft Edge (Playwright channel: msedge, Roadmap #105).
   interop-windows:
     name: interop (edge-windows)
-    runs-on: windows-latest
+    runs-on: [self-hosted, denext-windows-x64]
     if: >-
       github.event_name != 'pull_request_target' &&
       (github.event_name != 'pull_request' ||
@@ -438,9 +438,11 @@ jobs:
   # Optional Android Chrome emulator interop (dispatched explicitly via stages containing `android`).
   interop-android:
     name: interop (${{ matrix.shard }})
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, denext-linux-x64]
     if: >-
       github.event_name == 'workflow_dispatch' &&
+      (github.event_name != 'pull_request' ||
+       github.event.pull_request.head.repo.full_name == github.repository) &&
       !cancelled() &&
       contains(format(' {0} ', inputs.stages || ''), ' android ')
     timeout-minutes: 45
@@ -510,8 +512,10 @@ jobs:
   interop-gate:
     name: interop gate
     needs: [interop, interop-macos, interop-windows]
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, denext-linux-x64]
     if: >-
+      (github.event_name != 'pull_request' ||
+       github.event.pull_request.head.repo.full_name == github.repository) &&
       !cancelled() &&
       (needs.interop.result != 'skipped' ||
        needs.interop-macos.result != 'skipped' ||

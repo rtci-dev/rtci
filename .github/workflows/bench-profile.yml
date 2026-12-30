@@ -65,7 +65,7 @@ jobs:
   profile:
     name: Profile rtci
     # runners-first: perf needs the kernel's perf_event settings changed with sudo and a perf build for the runner's own kernel, and the figures are compared with bench-compare's, which runs here
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, denext-linux-x64]
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0

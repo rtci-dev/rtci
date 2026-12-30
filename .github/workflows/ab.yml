@@ -70,7 +70,7 @@ jobs:
   ab:
     name: A/B (${{ inputs.profile || 'ab' }})
     # runners-first: same-job comparison needs an isolated hosted runner matching bench-compare.yml
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, denext-linux-x64]
     timeout-minutes: 240
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0

@@ -79,8 +79,11 @@ jobs:
     timeout-minutes: 60
     name: Run criterion benchmarks
     # The history's input only: a pull request's figures are the `compare` job's.
-    if: github.event_name == 'push'
-    runs-on: ubuntu-latest
+    if: >-
+      github.event_name == 'push' &&
+      (github.event_name != 'pull_request' ||
+       github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: [self-hosted, denext-linux-x64]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
@@ -155,8 +158,10 @@ jobs:
   compare:
     timeout-minutes: 45
     name: Benchmarks compared with the base (${{ matrix.shard }})
-    if: github.event_name == 'pull_request'
-    runs-on: ubuntu-latest
+    if: >-
+      github.event_name == 'pull_request' &&
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: [self-hosted, denext-linux-x64]
     # Blocking on the train (a pull request from a `train/`, `rel/` or `release/` branch),
     # advisory on any other pull request: the sctp shard separated on a different benchmark in
     # 11 of 45 runs on hosted runners (the testing audit), which a real regression does not do,
@@ -190,6 +195,7 @@ jobs:
           toolchain: stable
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        if: runner.environment == 'github-hosted'
         with:
           shared-key: bench-compare-${{ matrix.shard }}
 
@@ -211,8 +217,11 @@ jobs:
     timeout-minutes: 15
     name: Publish benchmark results
     needs: benchmark
-    if: github.event_name == 'push' && github.ref == 'refs/heads/master'
-    runs-on: ubuntu-latest
+    if: >-
+      github.event_name == 'push' && github.ref == 'refs/heads/master' &&
+      (github.event_name != 'pull_request' ||
+       github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: [self-hosted, denext-linux-x64]
     permissions:
       contents: write
     steps:
@@ -240,8 +249,11 @@ jobs:
   turn_ebpf:
     timeout-minutes: 40
     name: Opt-in multi-core rtci-turn-ebpf benchmark (userspace vs tc vs xdp)
-    if: github.event_name == 'workflow_dispatch' && inputs.turn_ebpf == true
-    runs-on: ubuntu-latest
+    if: >-
+      github.event_name == 'workflow_dispatch' && inputs.turn_ebpf == true &&
+      (github.event_name != 'pull_request' ||
+       github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: [self-hosted, denext-linux-x64]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
@@ -251,6 +263,7 @@ jobs:
           toolchain: stable
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        if: runner.environment == 'github-hosted'
         with:
           shared-key: turn-ebpf-bench
 
