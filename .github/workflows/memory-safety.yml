@@ -37,36 +37,9 @@ env:
   CARGO_PROFILE_TEST_DEBUG: 0
 
 jobs:
-  # Our Linux pool first, GitHub's ubuntu-latest when it is busy. No pull request reaches this
-  # workflow, so no fork pull request can reach our pools from it.
-  runners:
-    name: pick runners
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    permissions:
-      actions: read
-    outputs:
-      plan: ${{ steps.pick.outputs.plan }}
-    steps:
-      - id: pick
-        uses: Brainwires/.github/actions/pick-runners@7475d2c4523faa74d428c3607a8fe195c1f782ac # pick-runners
-        with:
-          # TSan is not routed to the pool: its job containers' seccomp profile refuses
-          # personality(ADDR_NO_RANDOMIZE), and a TSan process that draws an incompatible random
-          # layout then aborts (jobs 147208599846, 147217404569, and attempt 3 of 47989300151).
-          # Without a plan entry it falls back to ubuntu-latest, until the pool allows it.
-          jobs: asan=linux-x64
-          vars: ${{ toJSON(vars) }}
-          runner-token: ${{ secrets.RUNNER_STATUS_TOKEN }}
-
   miri:
     name: Miri (${{ matrix.group }})
-    needs: runners
-    # runners-first: Miri's per-test cut-off and job budgets assume a runner of known speed; on
-    # the shared self-hosted pool the same group ran 1088 s where GitHub's took 239 s (pretests
-    # 47972652217, 47979340417), so which tests passed depended on the host's load. GitHub's
-    # ubuntu-latest is the measured baseline.
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, denext-linux-x64]
     if: github.event_name != 'pull_request_target' && !cancelled()
     # Estimated on a 4-core GitHub-hosted runner, with the tests' Miri scaling and nextest's
     # `miri` profile stopping any test at ten minutes: codecs and rtp about 25 minutes each,
@@ -97,8 +70,7 @@ jobs:
 
   sanitizers:
     name: ${{ matrix.name }}
-    needs: runners
-    runs-on: ${{ fromJSON(needs.runners.outputs.plan || '{}')[matrix.key] || 'ubuntu-latest' }}
+    runs-on: [self-hosted, denext-linux-x64]
     if: github.event_name != 'pull_request_target' && !cancelled()
     timeout-minutes: 90
     strategy:

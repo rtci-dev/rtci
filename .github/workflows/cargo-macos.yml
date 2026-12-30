@@ -81,40 +81,15 @@ jobs:
   # pull request from a fork runs the `*_fork` jobs on GitHub's runners and never names our
   # labels (the fork's run still needs a maintainer's approval, and a fork can edit this file:
   # review `runs-on` and `.github/` changes before approving one).
-  runners:
-    name: pick macOS runners
-    runs-on: [self-hosted, denext-linux-x64]
-    if: >-
-      github.event_name != 'pull_request_target' &&
-      (github.event_name != 'pull_request' ||
-       github.event.pull_request.head.repo.full_name == github.repository)
-    timeout-minutes: 5
-    permissions:
-      actions: read
-    outputs:
-      plan: ${{ steps.pick.outputs.plan }}
-    steps:
-      - id: pick
-        uses: Brainwires/.github/actions/pick-runners@7475d2c4523faa74d428c3607a8fe195c1f782ac # pick-runners
-        with:
-          jobs: test_macos=macos-arm64 build_macos=macos-arm64 residue_macos=macos-arm64
-          vars: ${{ toJSON(vars) }}
-          runner-token: ${{ secrets.RUNNER_STATUS_TOKEN }}
-
-  # macOS: on our runner first (the runners job's pick), GitHub's macos-latest when ours is busy.
-  # GitHub's hosted macOS arm64 capacity left these jobs without a runner ("The job was not
-  # acquired by Runner of type hosted even after multiple attempts", runs 46516236657,
-  # 46652631195, 46697657482). The job keeps its old name, `Build (macos-latest)`.
   build_macos:
     timeout-minutes: 20
     name: Build (macos-latest)
-    needs: runners
     if: >-
       github.event_name != 'pull_request_target' &&
       (github.event_name != 'pull_request' ||
        github.event.pull_request.head.repo.full_name == github.repository) &&
       !cancelled()
-    runs-on: ${{ fromJSON(needs.runners.outputs.plan || '{}').build_macos || 'macos-latest' }}
+    runs-on: [self-hosted, denext-macos-arm64]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: Build
@@ -139,8 +114,7 @@ jobs:
   # so the check keeps its name, `Test (macOS, default features)`.
   test_macos:
     name: Test (${{ matrix.name }}, default features)
-    needs: runners
-    runs-on: ${{ fromJSON(needs.runners.outputs.plan || '{}')[matrix.key] || matrix.github }}
+    runs-on: [self-hosted, denext-macos-arm64]
     # Self-hosted only for a push or a same-repository pull request; never for
     # pull_request_target.
     if: >-
@@ -226,7 +200,7 @@ jobs:
   key_residue_macos:
     timeout-minutes: 45
     name: SRTP and DTLS key residue (${{ matrix.os }}, ${{ matrix.toolchain }}, ${{ matrix.profile }})
-    needs: [runners, changes]
+    needs: [changes]
     # The release gate, or a pull request that touches the crypto crates (`changes`).
     if: >-
       github.event_name != 'pull_request_target' &&
@@ -240,7 +214,7 @@ jobs:
         os: [ 'macos-latest' ]
         toolchain: [ 'stable' ]
         profile: [ 'unoptimised', 'optimised' ]
-    runs-on: ${{ fromJSON(needs.runners.outputs.plan || '{}').residue_macos || 'macos-latest' }}
+    runs-on: [self-hosted, denext-macos-arm64]
     env: &residue-env
       CARGO_INCREMENTAL: 0
       # With the rust-version toolchain, as in the `msrv` job: dependencies resolve to versions
