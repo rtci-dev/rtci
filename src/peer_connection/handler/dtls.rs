@@ -563,11 +563,18 @@ impl<'a> DtlsHandler<'a> {
         self.stats.transport.tls_group =
             std::borrow::Cow::Borrowed(group.and_then(|group| group.iana_name()).unwrap_or(""));
 
+        let is_cnsa = self.ctx.dtls_transport.cnsa_2_0.is_some();
+        let (stats_hash_alg, stats_hash_name) = if is_cnsa {
+            (crypto::HashAlgorithm::Sha384, "sha-384")
+        } else {
+            (crypto::HashAlgorithm::Sha256, "sha-256")
+        };
+
         // Register the local certificate and the certificates it was issued through, and set
         // local_certificate_id
         let crypto = self.ctx.dtls_transport.crypto_provider.crypto();
         if let Some(local_cert) = self.ctx.dtls_transport.certificates.first() {
-            let fingerprints = if self.ctx.dtls_transport.cnsa_2_0.is_some() {
+            let fingerprints = if is_cnsa {
                 vec![local_cert.fingerprint(crypto, crypto::HashAlgorithm::Sha384)?]
             } else {
                 local_cert.get_fingerprints(crypto)?
@@ -577,6 +584,8 @@ impl<'a> DtlsHandler<'a> {
                 let issuer_certificate_id = Self::register_issuers(
                     self.stats,
                     crypto,
+                    stats_hash_alg,
+                    stats_hash_name,
                     chain.iter().map(|der| der.as_ref()),
                     "local",
                 )?;
@@ -589,6 +598,8 @@ impl<'a> DtlsHandler<'a> {
                             fingerprint: fp.value.clone(),
                             fingerprint_algorithm: if fp.algorithm == "sha-256" {
                                 std::borrow::Cow::Borrowed("sha-256")
+                            } else if fp.algorithm == "sha-384" {
+                                std::borrow::Cow::Borrowed("sha-384")
                             } else {
                                 std::borrow::Cow::Owned(fp.algorithm.clone())
                             },
@@ -607,11 +618,13 @@ impl<'a> DtlsHandler<'a> {
 
         // Register the remote certificate chain and set remote_certificate_id
         if let Some(peer_cert_der) = peer_certificates.first() {
-            let fingerprint = Self::sha256_fingerprint(crypto, peer_cert_der)?;
+            let fingerprint = Self::cert_fingerprint(crypto, stats_hash_alg, peer_cert_der)?;
             let cert_id = format!("remote-certificate-{}", &fingerprint[..8]);
             let issuer_certificate_id = Self::register_issuers(
                 self.stats,
                 crypto,
+                stats_hash_alg,
+                stats_hash_name,
                 peer_certificates.iter().map(Vec::as_slice),
                 "remote",
             )?;
@@ -621,7 +634,7 @@ impl<'a> DtlsHandler<'a> {
                 cert_id.clone(),
                 CertificateStatsAccumulator {
                     fingerprint,
-                    fingerprint_algorithm: std::borrow::Cow::Borrowed("sha-256"),
+                    fingerprint_algorithm: std::borrow::Cow::Borrowed(stats_hash_name),
                     base64_certificate: String::new(),
                     der: Some(std::sync::Arc::from(peer_cert_der.as_slice())),
                     der_source: None,
@@ -635,9 +648,14 @@ impl<'a> DtlsHandler<'a> {
         Ok(())
     }
 
-    /// The SHA-256 fingerprint of a DER certificate, as RFC 8122 writes one (lower case here).
-    fn sha256_fingerprint(crypto: &dyn crypto::RTCCrypto, der: &[u8]) -> Result<String> {
-        let hash = crypto.hash(crypto::HashAlgorithm::Sha256, der)?;
+    /// Computes the RFC 8122 colon-separated lowercase hex fingerprint of a DER certificate using
+    /// `hash_alg` (`Sha384` under CNSA 2.0, `Sha256` otherwise).
+    fn cert_fingerprint(
+        crypto: &dyn crypto::RTCCrypto,
+        hash_alg: crypto::HashAlgorithm,
+        der: &[u8],
+    ) -> Result<String> {
+        let hash = crypto.hash(hash_alg, der)?;
         const HEX: &[u8; 16] = b"0123456789abcdef";
         let mut out = String::with_capacity(hash.len().saturating_mul(3).saturating_sub(1));
         for (i, &b) in hash.iter().enumerate() {
@@ -659,18 +677,20 @@ impl<'a> DtlsHandler<'a> {
     fn register_issuers<'b>(
         stats: &mut RTCStatsAccumulator,
         crypto: &dyn crypto::RTCCrypto,
+        hash_alg: crypto::HashAlgorithm,
+        hash_name: &'static str,
         chain: impl DoubleEndedIterator<Item = &'b [u8]> + ExactSizeIterator,
         side: &str,
     ) -> Result<String> {
         let mut issuer_certificate_id = String::new();
         for der in chain.skip(1).rev() {
-            let fingerprint = Self::sha256_fingerprint(crypto, der)?;
+            let fingerprint = Self::cert_fingerprint(crypto, hash_alg, der)?;
             let id = format!("{side}-issuer-certificate-{fingerprint}");
             stats.register_certificate(
                 id.clone(),
                 CertificateStatsAccumulator {
                     fingerprint,
-                    fingerprint_algorithm: std::borrow::Cow::Borrowed("sha-256"),
+                    fingerprint_algorithm: std::borrow::Cow::Borrowed(hash_name),
                     base64_certificate: String::new(),
                     der: Some(std::sync::Arc::from(der)),
                     der_source: None,
