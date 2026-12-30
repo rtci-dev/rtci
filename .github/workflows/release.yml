@@ -16,7 +16,7 @@ env:
 jobs:
   changelog:
     name: Generate Changelog
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, denext-linux-x64]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -39,7 +39,7 @@ jobs:
 
   release:
     name: Create GitHub Release
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, denext-linux-x64]
     needs: changelog
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -54,7 +54,7 @@ jobs:
         with:
           tool: cargo-cyclonedx
 
-      - name: Generate CycloneDX 1.5 SBOM, CycloneDX 1.6 CBOM, source archive, and SHA256SUMS
+      - name: Generate CycloneDX 1.5 SBOM, CycloneDX 1.6 CBOM & VEX, source archive, SHA256SUMS, and SHA384SUMS
         run: |
           cargo generate-lockfile
           cargo cyclonedx --format json --spec-version 1.5 --override-filename rtci-sbom
@@ -65,6 +65,8 @@ jobs:
           test -f rtci-sbom.cdx.json
           python3 scripts/generate-cbom.py --version "${GITHUB_REF_NAME}" --output rtci-cbom.cdx.json
           test -f rtci-cbom.cdx.json
+          python3 scripts/generate-vex.py --version "${GITHUB_REF_NAME}" --output rtci-vex.cdx.json
+          test -f rtci-vex.cdx.json
           git archive --format=tar.gz \
             --prefix="rtci-${GITHUB_REF_NAME}/" \
             -o "rtci-${GITHUB_REF_NAME}-source.tar.gz" \
@@ -73,7 +75,14 @@ jobs:
             "rtci-${GITHUB_REF_NAME}-source.tar.gz" \
             rtci-sbom.cdx.json \
             rtci-cbom.cdx.json \
+            rtci-vex.cdx.json \
             > SHA256SUMS
+          sha384sum \
+            "rtci-${GITHUB_REF_NAME}-source.tar.gz" \
+            rtci-sbom.cdx.json \
+            rtci-cbom.cdx.json \
+            rtci-vex.cdx.json \
+            > SHA384SUMS
 
       - name: Attest SLSA v1 build provenance
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
@@ -82,7 +91,9 @@ jobs:
             rtci-${{ github.ref_name }}-source.tar.gz
             rtci-sbom.cdx.json
             rtci-cbom.cdx.json
+            rtci-vex.cdx.json
             SHA256SUMS
+            SHA384SUMS
 
       - name: Attest CycloneDX SBOM
         uses: actions/attest-sbom@c604332985a26aa8cf1bdc465b92731239ec6b9e # v4.1.0
@@ -103,7 +114,9 @@ jobs:
             rtci-${{ github.ref_name }}-source.tar.gz
             rtci-sbom.cdx.json
             rtci-cbom.cdx.json
+            rtci-vex.cdx.json
             SHA256SUMS
+            SHA384SUMS
           token: ${{ secrets.GITHUB_TOKEN }}
 
       # This is the only workflow a version tag starts.

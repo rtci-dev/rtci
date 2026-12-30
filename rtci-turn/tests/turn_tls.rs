@@ -1156,6 +1156,16 @@ async fn turn_tls_cnsa_2_0_enforces_tls13_and_aes256_gcm() {
     )
     .expect("build CNSA 2.0 acceptor");
 
+    // Verify no non-CNSA 2.0 key exchange groups (X25519MLKEM768=0x11ec, X25519=0x001d,
+    // secp256r1=0x0017) survive in the server provider.
+    for g in &acceptor.rustls_config().crypto_provider().kx_groups {
+        let code = u16::from(g.name());
+        assert!(
+            matches!(code, 0x0202 | 0x11ed | 0x0018),
+            "non-CNSA 2.0 kx_group 0x{code:04x} must not be enabled under with_cnsa_2_0()"
+        );
+    }
+
     let accept_task = tokio::spawn(async move {
         // 1. TLS 1.2 client must be rejected.
         let (s1, _) = listener.accept().await.unwrap();
@@ -1341,4 +1351,130 @@ fn turn_tls_require_fips_fails_closed_on_non_fips_build() {
             Err(rtci_turn::server::TlsError::FipsRequired)
         ));
     }
+}
+
+/// `TlsServerConfig::with_client_crl_pem_path` rejects revoked mTLS client certificates while
+/// still admitting valid non-revoked certificates from the same CA.
+#[tokio::test]
+async fn turn_tls_mtls_rejects_revoked_client_certificate_via_crl() {
+    use rcgen::{
+        BasicConstraints, CertificateRevocationListParams, IsCa, Issuer, RevocationReason,
+        RevokedCertParams, SerialNumber,
+    };
+    use rustls::pki_types::PrivateKeyDer;
+    use rustls::pki_types::pem::PemObject;
+
+    let server_cert = generate_self_signed_cert("crl.turn.test", "crl.turn.test");
+    let dir = TempCertDir::new("mtls_crl", &server_cert);
+
+    // Create a dedicated test CA.
+    let mut ca_params = CertificateParams::new(vec![]).unwrap();
+    ca_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+    let mut ca_dn = DistinguishedName::new();
+    ca_dn.push(DnType::CommonName, "Federal CRL Test CA");
+    ca_params.distinguished_name = ca_dn;
+    let ca_key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).unwrap();
+    let ca_cert = ca_params.self_signed(&ca_key).unwrap();
+    let ca_pem_path = dir.dir.join("client-ca.pem");
+    std::fs::write(&ca_pem_path, ca_cert.pem()).unwrap();
+
+    let ca_issuer = Issuer::new(ca_params, &ca_key);
+
+    // Issue a revoked client cert (serial 0x4242) and a valid client cert (serial 0x4243).
+    let mut revoked_params =
+        CertificateParams::new(vec!["revoked.operator.dod.mil".to_owned()]).unwrap();
+    revoked_params.serial_number = Some(SerialNumber::from(0x4242u64));
+    let revoked_key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).unwrap();
+    let revoked_cert = revoked_params.signed_by(&revoked_key, &ca_issuer).unwrap();
+
+    let mut good_params = CertificateParams::new(vec!["good.operator.dod.mil".to_owned()]).unwrap();
+    good_params.serial_number = Some(SerialNumber::from(0x4243u64));
+    let good_key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).unwrap();
+    let good_cert = good_params.signed_by(&good_key, &ca_issuer).unwrap();
+
+    // Sign a CRL revoking serial 0x4242.
+    let crl_params = CertificateRevocationListParams {
+        this_update: rcgen::date_time_ymd(2026, 1, 1),
+        next_update: rcgen::date_time_ymd(2030, 1, 1),
+        crl_number: SerialNumber::from(1u64),
+        issuing_distribution_point: None,
+        revoked_certs: vec![RevokedCertParams {
+            serial_number: SerialNumber::from(0x4242u64),
+            revocation_time: rcgen::date_time_ymd(2026, 6, 1),
+            reason_code: Some(RevocationReason::KeyCompromise),
+            invalidity_date: None,
+        }],
+        key_identifier_method: rcgen::KeyIdMethod::Sha256,
+    };
+    let crl = crl_params.signed_by(&ca_issuer).unwrap();
+    let crl_pem_path = dir.dir.join("client-ca.crl.pem");
+    std::fs::write(&crl_pem_path, crl.pem().unwrap()).unwrap();
+
+    let acceptor = rtci_turn::server::TurnTlsAcceptor::new(
+        &TlsServerConfig::new(dir.cert_path(), dir.key_path())
+            .with_client_ca_pem_path(&ca_pem_path)
+            .with_client_crl_pem_path(&crl_pem_path),
+    )
+    .expect("build mTLS+CRL acceptor");
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+
+    let accept_task = tokio::spawn(async move {
+        // 1. Revoked client cert must be rejected.
+        let (s1, _) = listener.accept().await.unwrap();
+        assert!(
+            acceptor.accept(s1).await.is_err(),
+            "revoked client certificate must be rejected by CRL"
+        );
+        // 2. Non-revoked client cert must succeed.
+        let (s2, _) = listener.accept().await.unwrap();
+        acceptor
+            .accept(s2)
+            .await
+            .expect("valid non-revoked client cert accepted");
+    });
+
+    let mut roots = RootCertStore::empty();
+    roots
+        .add(CertificateDer::from(server_cert.cert_der.clone()))
+        .unwrap();
+    let provider = default_rustls_crypto_provider().unwrap();
+
+    // 1. Connect with revoked cert.
+    let revoked_key_der =
+        PrivateKeyDer::from_pem_slice(revoked_key.serialize_pem().as_bytes()).unwrap();
+    let mut revoked_cfg = rustls::ClientConfig::builder_with_provider(Arc::clone(&provider))
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_root_certificates(roots.clone())
+        .with_client_auth_cert(vec![revoked_cert.der().clone()], revoked_key_der)
+        .unwrap();
+    revoked_cfg.alpn_protocols = vec![TURN_TLS_ALPN.to_vec()];
+    let tcp1 = TcpStream::connect(addr).await.unwrap();
+    if let Ok(mut tls1) = TlsConnector::from(Arc::new(revoked_cfg))
+        .connect(ServerName::try_from("crl.turn.test").unwrap(), tcp1)
+        .await
+    {
+        use tokio::io::AsyncReadExt;
+        let mut buf = [0u8; 8];
+        let _ = tls1.read(&mut buf).await;
+    }
+
+    // 2. Connect with good cert.
+    let good_key_der = PrivateKeyDer::from_pem_slice(good_key.serialize_pem().as_bytes()).unwrap();
+    let mut good_cfg = rustls::ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_root_certificates(roots)
+        .with_client_auth_cert(vec![good_cert.der().clone()], good_key_der)
+        .unwrap();
+    good_cfg.alpn_protocols = vec![TURN_TLS_ALPN.to_vec()];
+    let tcp2 = TcpStream::connect(addr).await.unwrap();
+    let client_tls = TlsConnector::from(Arc::new(good_cfg))
+        .connect(ServerName::try_from("crl.turn.test").unwrap(), tcp2)
+        .await
+        .expect("non-revoked mTLS client handshake succeeds");
+    drop(client_tls);
+    accept_task.await.unwrap();
 }

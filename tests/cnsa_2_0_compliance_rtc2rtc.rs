@@ -116,6 +116,14 @@ fn cnsa_2_0_strict_loopback_auto_generates_mldsa87_and_locks_algorithms() -> Res
             transport.srtp_cipher, "SRTP_AEAD_AES_256_GCM",
             "peer {i}: SRTP_AEAD_AES_256_GCM only"
         );
+        let remote_cert = match stats.get(&transport.remote_certificate_id) {
+            Some(rtci::statistics::report::RTCStatsReportEntry::Certificate(c)) => c,
+            other => panic!("peer {i}: expected remote certificate stats, got {other:?}"),
+        };
+        assert_eq!(
+            remote_cert.fingerprint_algorithm, "sha-384",
+            "peer {i}: remote certificate stats must use sha-384 under CNSA 2.0"
+        );
         assert!(!peer.failed(), "peer {i}");
     }
 
@@ -676,6 +684,14 @@ fn cnsa_2_0_strict_pure_pqc_mlkem1024_mldsa87_e2e_peer_connection() -> Result<()
         assert_eq!(
             transport.srtp_cipher, "SRTP_AEAD_AES_256_GCM",
             "peer {i}: SRTP_AEAD_AES_256_GCM only"
+        );
+        let remote_cert = match stats.get(&transport.remote_certificate_id) {
+            Some(rtci::statistics::report::RTCStatsReportEntry::Certificate(c)) => c,
+            other => panic!("peer {i}: expected remote certificate stats, got {other:?}"),
+        };
+        assert_eq!(
+            remote_cert.fingerprint_algorithm, "sha-384",
+            "peer {i}: remote certificate stats must use sha-384 under CNSA 2.0"
         );
         assert!(!peer.failed(), "peer {i}");
     }

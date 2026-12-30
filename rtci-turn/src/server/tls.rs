@@ -37,7 +37,7 @@ use arc_swap::ArcSwap;
 use log::{debug, info, warn};
 use rustls::crypto::CryptoProvider;
 use rustls::pki_types::pem::PemObject;
-use rustls::pki_types::{CertificateDer, PrivateKeyDer};
+use rustls::pki_types::{CertificateDer, CertificateRevocationListDer, PrivateKeyDer};
 use rustls::server::{ClientHello, ResolvesServerCert};
 use rustls::sign::CertifiedKey;
 use thiserror::Error;
@@ -215,6 +215,35 @@ pub enum TlsError {
     #[error("mTLS client CA file {0} contained no PEM certificates")]
     EmptyClientCaStore(PathBuf),
 
+    /// Failed to read an mTLS client CRL PEM file.
+    #[error("failed to read mTLS client CRL file {path}: {source}")]
+    ClientCrlRead {
+        /// Path to the PEM CRL file.
+        path: PathBuf,
+        /// Underlying I/O error.
+        #[source]
+        source: io::Error,
+    },
+
+    /// Failed to decode PEM X.509 CRLs from an mTLS client CRL file.
+    #[error("failed to parse PEM X.509 CRLs in {path}: {source}")]
+    ClientCrlPem {
+        /// Path to the PEM CRL file.
+        path: PathBuf,
+        /// Underlying PEM parse error.
+        #[source]
+        source: rustls::pki_types::pem::Error,
+    },
+
+    /// The mTLS client CRL file parsed cleanly but contained zero X.509 CRLs.
+    #[error("mTLS client CRL file {0} contained no PEM X.509 CRLs")]
+    EmptyClientCrlFile(PathBuf),
+
+    /// Client CRLs were configured without configuring a client CA trust store
+    /// (`TlsServerConfig::with_client_ca_pem_path`).
+    #[error("mTLS client CRLs require with_client_ca_pem_path to be configured")]
+    ClientCrlWithoutCa,
+
     /// Failed to construct the `rustls` WebPKI client certificate verifier for mTLS.
     #[error("failed to construct mTLS client certificate verifier: {0}")]
     ClientVerifier(#[source] rustls::server::VerifierBuilderError),
@@ -266,6 +295,7 @@ pub struct TlsServerConfig {
     tls13_only: bool,
     cnsa_2_0: bool,
     client_ca_pem_path: Option<PathBuf>,
+    client_crl_pem_paths: Vec<PathBuf>,
     require_fips: bool,
 }
 
@@ -292,6 +322,7 @@ impl fmt::Debug for TlsServerConfig {
             .field("tls13_only", &self.tls13_only)
             .field("cnsa_2_0", &self.cnsa_2_0)
             .field("client_ca_pem_path", &self.client_ca_pem_path)
+            .field("client_crl_pem_paths", &self.client_crl_pem_paths)
             .field("require_fips", &self.require_fips)
             .finish()
     }
@@ -322,6 +353,7 @@ impl TlsServerConfig {
             tls13_only: false,
             cnsa_2_0: false,
             client_ca_pem_path: None,
+            client_crl_pem_paths: Vec::new(),
             require_fips: false,
         }
     }
@@ -459,6 +491,23 @@ impl TlsServerConfig {
         self
     }
 
+    /// Adds a PEM-encoded X.509 Certificate Revocation List (`-----BEGIN X509 CRL-----`) enforced
+    /// during mTLS client-certificate verification (requires
+    /// [`with_client_ca_pem_path`](Self::with_client_ca_pem_path)).
+    #[must_use]
+    pub fn with_client_crl_pem_path(mut self, path: impl Into<PathBuf>) -> Self {
+        self.client_crl_pem_paths.push(path.into());
+        self
+    }
+
+    /// Appends multiple PEM-encoded X.509 CRL file paths enforced during mTLS client-certificate
+    /// verification.
+    #[must_use]
+    pub fn with_client_crl_pem_paths(mut self, paths: impl IntoIterator<Item = PathBuf>) -> Self {
+        self.client_crl_pem_paths.extend(paths);
+        self
+    }
+
     /// Fails closed in [`TurnTlsAcceptor::new`] unless the binary was built with a FIPS 140-3
     /// validated cryptographic module (`crypto-aws-lc-fips`) and
     /// `crypto::providers::is_fips_mode()` returns `true`.
@@ -484,8 +533,9 @@ impl TlsServerConfig {
         if restricted.cipher_suites.is_empty() {
             return Err(TlsError::Cnsa20Unsupported);
         }
-        // Prefer any post-quantum or P-384 groups if present; drop weaker P-256 / X25519
-        // curves when stronger CNSA-aligned groups are available.
+        // Restrict key exchange strictly to NSA CNSA 2.0-aligned groups (MLKEM1024,
+        // SecP384r1MLKEM1024, and transitional secp384r1). Explicitly excludes X25519MLKEM768
+        // (0x11ec), X25519 (0x001d), and secp256r1 (0x0017), which are not CNSA 2.0 approved.
         let strong_groups: Vec<_> = restricted
             .kx_groups
             .iter()
@@ -494,13 +544,14 @@ impl TlsServerConfig {
                 let code = u16::from(g.name());
                 matches!(
                     code,
-                    0x0202 | 0x11ed | 0x11ec | 0x0018 /* MLKEM1024, SecP384r1MLKEM1024, X25519MLKEM768, secp384r1 */
+                    0x0202 | 0x11ed | 0x0018 /* MLKEM1024, SecP384r1MLKEM1024, secp384r1 */
                 )
             })
             .collect();
-        if !strong_groups.is_empty() {
-            restricted.kx_groups = strong_groups;
+        if strong_groups.is_empty() {
+            return Err(TlsError::Cnsa20Unsupported);
         }
+        restricted.kx_groups = strong_groups;
         Ok(Arc::new(restricted))
     }
 }
@@ -1109,16 +1160,40 @@ impl TurnTlsAcceptor {
             for cert in ca_certs {
                 roots.add(cert).map_err(TlsError::TlsConfig)?;
             }
-            let client_verifier = rustls::server::WebPkiClientVerifier::builder_with_provider(
+            let mut verifier_builder = rustls::server::WebPkiClientVerifier::builder_with_provider(
                 Arc::new(roots),
                 Arc::clone(&provider),
-            )
-            .build()
-            .map_err(TlsError::ClientVerifier)?;
+            );
+            if !config.client_crl_pem_paths.is_empty() {
+                let mut crls = Vec::new();
+                for crl_path in &config.client_crl_pem_paths {
+                    let crl_bytes =
+                        std::fs::read(crl_path).map_err(|source| TlsError::ClientCrlRead {
+                            path: crl_path.clone(),
+                            source,
+                        })?;
+                    let parsed: Vec<CertificateRevocationListDer<'static>> =
+                        CertificateRevocationListDer::pem_slice_iter(&crl_bytes)
+                            .collect::<Result<Vec<_>, _>>()
+                            .map_err(|source| TlsError::ClientCrlPem {
+                                path: crl_path.clone(),
+                                source,
+                            })?;
+                    if parsed.is_empty() {
+                        return Err(TlsError::EmptyClientCrlFile(crl_path.clone()));
+                    }
+                    crls.extend(parsed);
+                }
+                verifier_builder = verifier_builder.with_crls(crls);
+            }
+            let client_verifier = verifier_builder.build().map_err(TlsError::ClientVerifier)?;
             builder
                 .with_client_cert_verifier(client_verifier)
                 .with_cert_resolver(Arc::clone(&resolver) as Arc<dyn ResolvesServerCert>)
         } else {
+            if !config.client_crl_pem_paths.is_empty() {
+                return Err(TlsError::ClientCrlWithoutCa);
+            }
             builder
                 .with_no_client_auth()
                 .with_cert_resolver(Arc::clone(&resolver) as Arc<dyn ResolvesServerCert>)

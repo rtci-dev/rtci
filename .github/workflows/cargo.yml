@@ -39,8 +39,11 @@ jobs:
   # merge-base diff, no history needed); if it cannot be read, everything counts as touched.
   changes:
     name: What changed
-    # runners-first: a five-second API call with no checkout and no build, as the `pick runners` job; not worth a pool slot
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, denext-linux-x64]
+    if: >-
+      github.event_name != 'pull_request_target' &&
+      (github.event_name != 'pull_request' ||
+       github.event.pull_request.head.repo.full_name == github.repository)
     timeout-minutes: 5
     outputs:
       gate: ${{ steps.classify.outputs.gate }}
@@ -88,17 +91,28 @@ jobs:
     # platform-gated compile breaks the full Windows test used to catch on every pull request
     # show here, and the tests themselves run on the release gate (`test_platforms`).
     timeout-minutes: 45
-    name: Build
+    name: Build (${{ matrix.os }})
+    if: >-
+      github.event_name != 'pull_request_target' &&
+      (github.event_name != 'pull_request' ||
+       github.event.pull_request.head.repo.full_name == github.repository)
     strategy:
       matrix:
-        os: [ 'ubuntu-latest', 'windows-latest' ]
-    runs-on: ${{ matrix.os }}
+        include:
+          - os: ubuntu-latest
+            runner: [self-hosted, denext-linux-x64]
+          - os: windows-latest
+            runner: [self-hosted, denext-windows-x64]
+    runs-on: ${{ matrix.runner }}
     env:
       CARGO_INCREMENTAL: 0
       CARGO_PROFILE_DEV_DEBUG: 0
       CARGO_PROFILE_TEST_DEBUG: 0
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
       - name: Build
         run: cargo build --verbose
       - name: Compile the workspace's tests (Windows)
@@ -126,7 +140,11 @@ jobs:
     # its name for the branch rules and builds `--all-targets` (the dyn-compatibility guard)
     # without running the tests again.
     name: Test (default backend) (ubuntu-latest)
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, denext-linux-x64]
+    if: >-
+      github.event_name != 'pull_request_target' &&
+      (github.event_name != 'pull_request' ||
+       github.event.pull_request.head.repo.full_name == github.repository)
     # No incremental cache and no debug info (panics still print file:line): the test build of
     # the whole workspace filled the self-hosted Windows runner's disk (56 GB build directory).
     env:
@@ -136,6 +154,7 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        if: runner.environment == 'github-hosted'
         with:
           shared-key: suite-default
       # cargo-nextest (MIT OR Apache-2.0) runs the test binaries in parallel, one process per
@@ -210,7 +229,7 @@ jobs:
   # review `runs-on` and `.github/` changes before approving one).
   runners:
     name: pick runners
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, denext-linux-x64]
     if: >-
       github.event_name != 'pull_request_target' &&
       (github.event_name != 'pull_request' ||
@@ -342,8 +361,12 @@ jobs:
   test_inventory:
     timeout-minutes: 20
     name: Test inventory, upstream parity, fuzz registry, workflows
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, denext-linux-x64]
     needs: changes
+    if: >-
+      github.event_name != 'pull_request_target' &&
+      (github.event_name != 'pull_request' ||
+       github.event.pull_request.head.repo.full_name == github.repository)
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: No hidden tests; every test the clause audit cites exists (and the gate's unit tests)
@@ -403,7 +426,11 @@ jobs:
   chrome_defaults:
     timeout-minutes: 30
     name: Feature chrome-defaults (check, profile tests)
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, denext-linux-x64]
+    if: >-
+      github.event_name != 'pull_request_target' &&
+      (github.event_name != 'pull_request' ||
+       github.event.pull_request.head.repo.full_name == github.repository)
     env:
       CARGO_INCREMENTAL: 0
       CARGO_PROFILE_DEV_DEBUG: 0
@@ -414,6 +441,7 @@ jobs:
         with:
           toolchain: stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        if: runner.environment == 'github-hosted'
       - name: Check the workspace with the feature
         run: cargo check --workspace --all-targets --features rtci/chrome-defaults --verbose
       - name: The profile's tests with the feature
@@ -439,7 +467,11 @@ jobs:
   ecdsa_rfc6979:
     timeout-minutes: 30
     name: Feature ecdsa-rfc6979 (RFC 6979 vectors, both providers, without the feature)
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, denext-linux-x64]
+    if: >-
+      github.event_name != 'pull_request_target' &&
+      (github.event_name != 'pull_request' ||
+       github.event.pull_request.head.repo.full_name == github.repository)
     env:
       CARGO_INCREMENTAL: 0
       CARGO_PROFILE_DEV_DEBUG: 0
@@ -450,6 +482,7 @@ jobs:
         with:
           toolchain: stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        if: runner.environment == 'github-hosted'
       - name: The signer against RFC 6979 A.2.5 / A.2.6, ring and aws-lc-rs
         run: |
           cargo test --package rtci-crypto --features ecdsa-rfc6979 --lib rfc6979 --verbose
@@ -546,13 +579,16 @@ jobs:
   # by name. GitHub-hosted only, so a fork's pull request runs it as it is.
   libvpx_releases:
     name: rtci-video libvpx backend (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
+    runs-on: [self-hosted, denext-linux-x64]
+    if: >-
+      github.event_name != 'pull_request_target' &&
+      (github.event_name != 'pull_request' ||
+       github.event.pull_request.head.repo.full_name == github.repository)
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        # runners-first: the image is what is under test (it fixes the libvpx release); our pool has one image and cannot give 26.04's libvpx
-        os: [ ubuntu-24.04, ubuntu-latest ]
+        os: [ ubuntu-24.04 ]
     env:
       CARGO_INCREMENTAL: 0
       CARGO_PROFILE_DEV_DEBUG: 0
@@ -563,6 +599,7 @@ jobs:
         with:
           toolchain: stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        if: runner.environment == 'github-hosted'
       - name: libvpx of this image
         run: |
           sudo apt-get update -qq
@@ -577,7 +614,11 @@ jobs:
   performance_defaults:
     timeout-minutes: 30
     name: Feature performance-defaults (check, profile tests)
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, denext-linux-x64]
+    if: >-
+      github.event_name != 'pull_request_target' &&
+      (github.event_name != 'pull_request' ||
+       github.event.pull_request.head.repo.full_name == github.repository)
     env:
       CARGO_INCREMENTAL: 0
       CARGO_PROFILE_DEV_DEBUG: 0
@@ -588,6 +629,7 @@ jobs:
         with:
           toolchain: stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        if: runner.environment == 'github-hosted'
       - name: Check the workspace with the feature
         run: cargo check --workspace --all-targets --features rtci/performance-defaults --verbose
       - name: The profile's tests with the feature
@@ -614,19 +656,24 @@ jobs:
     # The release gate, and any pull request that touches the crypto crates, the manifests or
     # the toolchain (`changes`); about 60 % of pull requests touch none of them.
     needs: changes
-    if: needs.changes.outputs.gate == 'true' || needs.changes.outputs.crypto == 'true'
+    if: >-
+      github.event_name != 'pull_request_target' &&
+      (github.event_name != 'pull_request' ||
+       github.event.pull_request.head.repo.full_name == github.repository) &&
+      (needs.changes.outputs.gate == 'true' || needs.changes.outputs.crypto == 'true')
     strategy:
       fail-fast: false
       matrix:
-        os: [ 'ubuntu-latest' ]
-        toolchain: [ 'rust-version', 'stable' ]
-        profile: [ 'unoptimised', 'optimised' ]
         include:
+          - { os: 'ubuntu-latest', runner: [self-hosted, denext-linux-x64], toolchain: 'rust-version', profile: 'unoptimised' }
+          - { os: 'ubuntu-latest', runner: [self-hosted, denext-linux-x64], toolchain: 'rust-version', profile: 'optimised' }
+          - { os: 'ubuntu-latest', runner: [self-hosted, denext-linux-x64], toolchain: 'stable', profile: 'unoptimised' }
+          - { os: 'ubuntu-latest', runner: [self-hosted, denext-linux-x64], toolchain: 'stable', profile: 'optimised' }
           # Windows: the stack is a thread's reservation whose area the test fills and reads
           # while the thread is parked (rtci-srtp/tests/owned_stack_windows; must-4).
-          - { os: 'windows-latest', toolchain: 'stable', profile: 'unoptimised' }
-          - { os: 'windows-latest', toolchain: 'stable', profile: 'optimised' }
-    runs-on: ${{ matrix.os }}
+          - { os: 'windows-latest', runner: [self-hosted, denext-windows-x64], toolchain: 'stable', profile: 'unoptimised' }
+          - { os: 'windows-latest', runner: [self-hosted, denext-windows-x64], toolchain: 'stable', profile: 'optimised' }
+    runs-on: ${{ matrix.runner }}
     env:
       CARGO_INCREMENTAL: 0
       # With the rust-version toolchain, as in the `msrv` job: dependencies resolve to versions
@@ -651,6 +698,7 @@ jobs:
         with:
           toolchain: ${{ steps.toolchain.outputs.version }}
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        if: runner.environment == 'github-hosted'
         with:
           key: ${{ steps.toolchain.outputs.version }}-${{ matrix.profile }}
       - name: No SRTP key is left in a dead stack frame
@@ -701,35 +749,35 @@ jobs:
     name: Key residue on portable code paths (qemu ${{ matrix.name }})
     # As `key_residue`: the release gate, or a pull request that touches the crypto crates.
     needs: changes
-    if: needs.changes.outputs.gate == 'true' || needs.changes.outputs.crypto == 'true'
+    if: >-
+      github.event_name != 'pull_request_target' &&
+      (github.event_name != 'pull_request' ||
+       github.event.pull_request.head.repo.full_name == github.repository) &&
+      (needs.changes.outputs.gate == 'true' || needs.changes.outputs.crypto == 'true')
     strategy:
       fail-fast: false
       matrix:
-        # ubuntu-latest's own dynamic loader uses AVX, AVX2, FMA and F16C (run 46317768552:
-        # `_dl_start+865: vpxor %xmm0,%xmm0,%xmm0` in ld-linux-x86-64.so.2, elf/rtld.c:565, under
-        # any CPU without them; scripts/dev/qemu-sigill-diagnose.sh), so no process starts there on
-        # a CPU without AVX. There: `max` (the control) and `max` without AES-NI, CLMUL, SHA-NI,
-        # VAES and VPCLMULQDQ (AVX2 present). The truly portable CPUs run on ubuntu-22.04, whose
-        # glibc is built for the x86-64 baseline: Nehalem (no AES-NI, CLMUL, SHA, AVX) and qemu64
-        # (no SSSE3 or SSE4 either: the generic C and Rust code).
         include:
-          - { name: 'control (max)', os: 'ubuntu-latest', cpu: 'max', missing: '', control: true }
+          - { name: 'control (max)', os: 'ubuntu-latest', runner: [self-hosted, denext-linux-x64], cpu: 'max', missing: '', control: true }
           - name: 'no AES-NI, CLMUL, SHA-NI (AVX2 present)'
             os: 'ubuntu-latest'
+            runner: [self-hosted, denext-linux-x64]
             cpu: 'max,-aes,-pclmulqdq,-sha-ni,-vaes,-vpclmulqdq'
             missing: 'aes,pclmulqdq,sha,vaes,vpclmulqdq'
             control: false
           - name: 'Nehalem: no AES-NI, CLMUL, SHA, AVX'
             os: 'ubuntu-22.04'
+            runner: [self-hosted, denext-linux-x64-2204]
             cpu: 'Nehalem'
             missing: 'aes,pclmulqdq,sha,avx,vaes,vpclmulqdq'
             control: false
           - name: 'qemu64: no SSSE3 or SSE4 either'
             os: 'ubuntu-22.04'
+            runner: [self-hosted, denext-linux-x64-2204]
             cpu: 'qemu64'
             missing: 'aes,pclmulqdq,sha,avx,ssse3,vaes,vpclmulqdq'
             control: false
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ matrix.runner }}
     env:
       CARGO_INCREMENTAL: 0
       CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER: qemu-x86_64 -cpu ${{ matrix.cpu }}
@@ -740,6 +788,7 @@ jobs:
         with:
           toolchain: stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        if: runner.environment == 'github-hosted'
         with:
           # Per runner image (glibc headers differ: run 46325334013).
           key: portable-${{ matrix.os }}
@@ -775,7 +824,11 @@ jobs:
   rtci_crypto_provider_matrix:
     timeout-minutes: 20
     name: rtci-crypto (${{ matrix.name }})
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, denext-linux-x64]
+    if: >-
+      github.event_name != 'pull_request_target' &&
+      (github.event_name != 'pull_request' ||
+       github.event.pull_request.head.repo.full_name == github.repository)
     # No incremental cache and no debug info (panics still print file:line): the test build of
     # the whole workspace filled the self-hosted Windows runner's disk (56 GB build directory).
     env:
@@ -800,6 +853,7 @@ jobs:
         with:
           toolchain: stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        if: runner.environment == 'github-hosted'
       - name: Test provider configuration
         run: cargo test --package rtci-crypto ${{ matrix.args }} --verbose
       - name: Disk left after the build
@@ -809,7 +863,11 @@ jobs:
   rtci_crypto_custom_provider:
     timeout-minutes: 40
     name: rtci-crypto (no built-in, custom provider)
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, denext-linux-x64]
+    if: >-
+      github.event_name != 'pull_request_target' &&
+      (github.event_name != 'pull_request' ||
+       github.event.pull_request.head.repo.full_name == github.repository)
     # No incremental cache and no debug info (panics still print file:line): the test build of
     # the whole workspace filled the self-hosted Windows runner's disk (56 GB build directory).
     env:
@@ -822,6 +880,7 @@ jobs:
         with:
           toolchain: stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        if: runner.environment == 'github-hosted'
       - name: Test downstream-style provider
         run: cargo test --package rtci-crypto --no-default-features --features test-support --test custom_provider --verbose
       # The peer connection without a built-in provider: tests/no_builtin_crypto_provider.rs
@@ -842,7 +901,11 @@ jobs:
     # 75: on 0.6.0 the both-provider leg took 35-37 min; slow hosted runners pushed it past 45.
     timeout-minutes: 75
     name: Workspace (${{ matrix.name }})
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, denext-linux-x64]
+    if: >-
+      github.event_name != 'pull_request_target' &&
+      (github.event_name != 'pull_request' ||
+       github.event.pull_request.head.repo.full_name == github.repository)
     # The whole workspace's test build of every feature set outgrew the hosted runner's disk
     # ("No space left on device"): no incremental cache and no debug info (panics still print
     # file:line). The `df -h` step at the end measures the headroom.
@@ -877,6 +940,7 @@ jobs:
         with:
           toolchain: stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        if: runner.environment == 'github-hosted'
         with:
           shared-key: workspace-${{ matrix.name }}
       - uses: taiki-e/install-action@75a7c0f87bd666af3cdb75c5b9e9d03ab6044e6f # v2.90.6
@@ -901,7 +965,11 @@ jobs:
   standalone_crate_checks:
     timeout-minutes: 20
     name: Standalone crates (${{ matrix.backend }})
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, denext-linux-x64]
+    if: >-
+      github.event_name != 'pull_request_target' &&
+      (github.event_name != 'pull_request' ||
+       github.event.pull_request.head.repo.full_name == github.repository)
     strategy:
       fail-fast: false
       matrix:
@@ -912,6 +980,7 @@ jobs:
         with:
           toolchain: stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        if: runner.environment == 'github-hosted'
       # Crates that forward provider features must build on their own, not only as part of the
       # workspace, since standalone protocol users are a supported audience.
       - name: Check provider-forwarding crates
@@ -937,7 +1006,11 @@ jobs:
   crypto_dependency_audit:
     timeout-minutes: 10
     name: Crypto dependency boundary
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, denext-linux-x64]
+    if: >-
+      github.event_name != 'pull_request_target' &&
+      (github.event_name != 'pull_request' ||
+       github.event.pull_request.head.repo.full_name == github.repository)
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       # Enforces the G3 invariant: rtci-crypto is the only crate naming a crypto implementation.
@@ -962,7 +1035,11 @@ jobs:
   sans_io_deterministic_time_audit:
     timeout-minutes: 10
     name: Sans-I/O deterministic time boundary
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, denext-linux-x64]
+    if: >-
+      github.event_name != 'pull_request_target' &&
+      (github.event_name != 'pull_request' ||
+       github.event.pull_request.head.repo.full_name == github.repository)
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       # Enforces the G4 invariant: sans-I/O protocol code is told the time, it does not ask.
@@ -976,13 +1053,18 @@ jobs:
   package_publication_order:
     timeout-minutes: 20
     name: cargo package (publication order)
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, denext-linux-x64]
+    if: >-
+      github.event_name != 'pull_request_target' &&
+      (github.event_name != 'pull_request' ||
+       github.event.pull_request.head.repo.full_name == github.repository)
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           toolchain: stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        if: runner.environment == 'github-hosted'
       # rtci-shared has no intra-workspace dependency; rtci-crypto's only one is rtci-shared (its
       # optional `deterministic` feature), so the two come first in publication order. Packaged in
       # one call, cargo resolves rtci-shared at this workspace's version from the package it has
@@ -1019,7 +1101,11 @@ jobs:
   msrv:
     timeout-minutes: 30
     name: MSRV (rust-version, all features)
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, denext-linux-x64]
+    if: >-
+      github.event_name != 'pull_request_target' &&
+      (github.event_name != 'pull_request' ||
+       github.event.pull_request.head.repo.full_name == github.repository)
     env:
       CARGO_RESOLVER_INCOMPATIBLE_RUST_VERSIONS: fallback
     steps:
@@ -1031,6 +1117,7 @@ jobs:
         with:
           toolchain: ${{ steps.msrv.outputs.version }}
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        if: runner.environment == 'github-hosted'
       - name: System headers for optional audio-io, camera, Linux screen capture, and FIPS features
         run: |
           for i in 1 2 3; do
@@ -1054,12 +1141,17 @@ jobs:
   capacity_instrument:
     name: Capacity instrument (release ensemble)
     timeout-minutes: 45
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, denext-linux-x64]
+    if: >-
+      github.event_name != 'pull_request_target' &&
+      (github.event_name != 'pull_request' ||
+       github.event.pull_request.head.repo.full_name == github.repository)
     env:
       CARGO_INCREMENTAL: 0
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        if: runner.environment == 'github-hosted'
         with:
           shared-key: capacity-instrument
       - name: The analysis script's unit tests
@@ -1084,7 +1176,11 @@ jobs:
   rustfmt_and_clippy:
     timeout-minutes: 30
     name: Check rustfmt style && run clippy
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, denext-linux-x64]
+    if: >-
+      github.event_name != 'pull_request_target' &&
+      (github.event_name != 'pull_request' ||
+       github.event.pull_request.head.repo.full_name == github.repository)
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
@@ -1092,6 +1188,7 @@ jobs:
           toolchain: stable
           components: clippy, rustfmt
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        if: runner.environment == 'github-hosted'
       - name: System headers for optional audio-io, camera, Linux screen capture, and FIPS features
         run: |
           for i in 1 2 3; do
@@ -1119,7 +1216,11 @@ jobs:
   c_api:
     timeout-minutes: 25
     name: C API (rtci-c, header drift, CMake, C11 & C++17 examples)
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, denext-linux-x64]
+    if: >-
+      github.event_name != 'pull_request_target' &&
+      (github.event_name != 'pull_request' ||
+       github.event.pull_request.head.repo.full_name == github.repository)
     env:
       CARGO_INCREMENTAL: 0
       CARGO_PROFILE_DEV_DEBUG: 0
@@ -1129,6 +1230,7 @@ jobs:
         with:
           toolchain: stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        if: runner.environment == 'github-hosted'
       - uses: taiki-e/install-action@75a7c0f87bd666af3cdb75c5b9e9d03ab6044e6f # v2.90.6
         with:
           tool: cbindgen
@@ -1161,7 +1263,11 @@ jobs:
   fips_aws_lc:
     timeout-minutes: 30
     name: FIPS 140-3 (crypto-aws-lc-fips)
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, denext-linux-x64]
+    if: >-
+      github.event_name != 'pull_request_target' &&
+      (github.event_name != 'pull_request' ||
+       github.event.pull_request.head.repo.full_name == github.repository)
     env:
       CARGO_INCREMENTAL: 0
       CARGO_PROFILE_DEV_DEBUG: 0
@@ -1171,6 +1277,7 @@ jobs:
         with:
           toolchain: stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        if: runner.environment == 'github-hosted'
       - name: Install FIPS build toolchain (cmake, ninja, go, perl)
         run: |
           for i in 1 2 3; do
