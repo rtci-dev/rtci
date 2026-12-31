@@ -8,8 +8,20 @@ name: coverage
 on:
   push:
     branches: [ master, v0.20.x, v0.21.x, v1.x ]
+    paths:
+      - '**.rs'
+      - '**/Cargo.toml'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - '.github/workflows/grcov.yml'
   pull_request:
     branches: [ master, v0.20.x, v0.21.x, v1.x ]
+    paths:
+      - '**.rs'
+      - '**/Cargo.toml'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - '.github/workflows/grcov.yml'
   workflow_dispatch:
 
 concurrency:

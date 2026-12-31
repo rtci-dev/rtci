@@ -3,6 +3,25 @@ name: Benchmarks
 on:
   push:
     branches: [master]
+    paths:
+      - 'rtci-rtp/**'
+      - 'rtci-rtcp/**'
+      - 'rtci-stun/**'
+      - 'rtci-sdp/**'
+      - 'rtci-srtp/**'
+      - 'rtci-turn/**'
+      - 'rtci-media/**'
+      - 'rtci-dtls/**'
+      - 'rtci-interceptor/**'
+      - 'rtci-sctp/**'
+      - 'rtci-crypto/**'
+      - 'rtci-shared/**'
+      - 'benches/**'
+      - 'scripts/bench-compare.sh'
+      - 'scripts/bench-compare.py'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - '.github/workflows/bench.yml'
   pull_request:
     branches: [master]
     # The crates with criterion benchmarks, the benches and the comparison itself: a pull
@@ -217,11 +236,8 @@ jobs:
     timeout-minutes: 15
     name: Publish benchmark results
     needs: benchmark
-    if: >-
-      github.event_name == 'push' && github.ref == 'refs/heads/master' &&
-      (github.event_name != 'pull_request' ||
-       github.event.pull_request.head.repo.full_name == github.repository)
-    runs-on: [self-hosted, denext-linux-x64]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:

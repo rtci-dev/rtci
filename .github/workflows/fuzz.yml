@@ -66,11 +66,8 @@ jobs:
   # secret and no self-hosted runner, so it serves fork pull requests too.
   plan:
     name: plan
-    runs-on: [self-hosted, denext-linux-x64]
-    if: >-
-      github.event_name != 'pull_request_target' &&
-      (github.event_name != 'pull_request' ||
-       github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: ubuntu-latest
+    if: github.event_name != 'pull_request_target'
     timeout-minutes: 5
     outputs:
       matrix: ${{ steps.plan.outputs.matrix }}
@@ -82,9 +79,12 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           EVENT: ${{ github.event_name }}
+          REF_TYPE: ${{ github.ref_type }}
           HEAD_REF: ${{ github.head_ref }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          PUSH_SHA: ${{ github.sha }}
           # The dispatch inputs arrive through the environment; fuzz-plan.py accepts only
           # whole numbers and the three modes.
           DURATION: ${{ github.event.inputs.duration || '60' }}
@@ -104,13 +104,21 @@ jobs:
         run: |
           set -euo pipefail
           mode=stateful
-          case "$EVENT" in pull_request) ;; *) mode=gate ;; esac
+          case "$EVENT:$REF_TYPE" in
+            pull_request:*) ;;
+            push:branch) ;;
+            *) mode=gate ;;
+          esac
           case "$HEAD_REF" in train/*|rel/*|release/*) mode=gate ;; esac
           if [ "$EVENT" = workflow_dispatch ]; then
             case "$TARGETS" in gate|stateful|all) mode=$TARGETS ;; *) echo "::error::targets must be gate, stateful or all"; exit 1 ;; esac
           fi
           if [ "$EVENT" = pull_request ] && [ "$mode" = stateful ] \
              && files=$(gh api --paginate "repos/$GITHUB_REPOSITORY/compare/$BASE_SHA...$HEAD_SHA" --jq '.files[].filename'); then
+            keys=$(printf '%s\n' "$files" | python3 scripts/fuzz-crates-changed.py)
+          elif [ "$EVENT" = push ] && [ "$REF_TYPE" = branch ] && [ "$mode" = stateful ] \
+             && [ -n "$PUSH_BEFORE" ] && [ "$PUSH_BEFORE" != "0000000000000000000000000000000000000000" ] \
+             && files=$(gh api --paginate "repos/$GITHUB_REPOSITORY/compare/$PUSH_BEFORE...$PUSH_SHA" --jq '.files[].filename'); then
             keys=$(printf '%s\n' "$files" | python3 scripts/fuzz-crates-changed.py)
           else
             keys=$(python3 scripts/fuzz-crates-changed.py --all)

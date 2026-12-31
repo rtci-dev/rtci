@@ -25,6 +25,7 @@ name: test-env
 on:
   push:
     branches: [ master, v0.21.x, v1.x ]
+    tags: [ 'v*' ]
   pull_request:
     branches: [ master, v0.21.x, v1.x ]
   workflow_dispatch:
@@ -48,11 +49,8 @@ jobs:
   # runs no test and none of a pull request's code, so it alone holds `packages: write`.
   image:
     name: environment image (publish)
-    runs-on: [self-hosted, denext-linux-x64-docker]
-    if: >-
-      github.event_name == 'push' && github.ref == 'refs/heads/master' &&
-      (github.event_name != 'pull_request' ||
-       github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: ubuntu-latest
+    if: github.event_name == 'push' && github.ref == 'refs/heads/master'
     timeout-minutes: 60
     permissions:
       contents: read
@@ -88,19 +86,22 @@ jobs:
   unit:
     name: unit (${{ matrix.shard }}/${{ strategy.job-total }})
     needs: [image]
-    runs-on: [self-hosted, denext-linux-x64-docker]
-    # Never for pull_request_target; a fork's pull request uses test_env_fork. The release gate
-    # only (see the top of the file); an ordinary pull request runs `layers`.
+    runs-on: ubuntu-latest
+    # Runs on release tags, explicit workflow_dispatch, and release/train PRs; regular master
+    # pushes and ordinary PRs already run `cargo test --workspace` in cargo.yml and run the
+    # unique `layers` job below instead.
     if: >-
       github.event_name != 'pull_request_target' &&
       (github.event_name != 'pull_request' ||
        github.event.pull_request.head.repo.full_name == github.repository) &&
       !cancelled() &&
       contains(format(' {0} ', inputs.stages || 'unit env interop'), ' unit ') &&
-      (github.event_name != 'pull_request' ||
-       startsWith(github.head_ref, 'train/') ||
-       startsWith(github.head_ref, 'rel/') ||
-       startsWith(github.head_ref, 'release/'))
+      (github.event_name == 'workflow_dispatch' ||
+       (github.event_name == 'push' && github.ref_type == 'tag') ||
+       (github.event_name == 'pull_request' &&
+        (startsWith(github.head_ref, 'train/') ||
+         startsWith(github.head_ref, 'rel/') ||
+         startsWith(github.head_ref, 'release/'))))
     timeout-minutes: 60
     strategy:
       fail-fast: false
@@ -182,14 +183,17 @@ jobs:
   layers:
     name: layers (dimpl, rice-proto)
     needs: [image]
-    runs-on: [self-hosted, denext-linux-x64-docker]
+    runs-on: ubuntu-latest
     if: >-
-      github.event_name == 'pull_request' &&
-      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event_name != 'pull_request_target' &&
+      (github.event_name != 'pull_request' ||
+       github.event.pull_request.head.repo.full_name == github.repository) &&
       !cancelled() &&
-      !(startsWith(github.head_ref, 'train/') ||
-        startsWith(github.head_ref, 'rel/') ||
-        startsWith(github.head_ref, 'release/'))
+      ((github.event_name == 'push' && github.ref_type == 'branch') ||
+       (github.event_name == 'pull_request' &&
+        !(startsWith(github.head_ref, 'train/') ||
+          startsWith(github.head_ref, 'rel/') ||
+          startsWith(github.head_ref, 'release/'))))
     timeout-minutes: 30
     permissions:
       contents: read
@@ -206,7 +210,7 @@ jobs:
   env:
     name: env
     needs: [image]
-    runs-on: [self-hosted, denext-linux-x64-docker]
+    runs-on: ubuntu-latest
     if: >-
       github.event_name != 'pull_request_target' &&
       (github.event_name != 'pull_request' ||
@@ -231,7 +235,7 @@ jobs:
   interop:
     name: interop (${{ matrix.shard }})
     needs: [image]
-    runs-on: [self-hosted, denext-linux-x64-docker]
+    runs-on: ubuntu-latest
     if: >-
       github.event_name != 'pull_request_target' &&
       (github.event_name != 'pull_request' ||
@@ -518,7 +522,7 @@ jobs:
   interop-gate:
     name: interop gate
     needs: [interop, interop-macos, interop-windows]
-    runs-on: [self-hosted, denext-linux-x64]
+    runs-on: ubuntu-latest
     if: >-
       (github.event_name != 'pull_request' ||
        github.event.pull_request.head.repo.full_name == github.repository) &&
