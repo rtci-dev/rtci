@@ -14,6 +14,7 @@ name: cargo-macos
 on:
   push:
     branches: [ master, v0.20.x, v0.21.x, v1.x ]
+    tags: [ 'v*' ]
   pull_request:
     branches: [ master, v0.20.x, v0.21.x, v1.x ]
   workflow_dispatch:
@@ -45,6 +46,7 @@ jobs:
     timeout-minutes: 5
     outputs:
       gate: ${{ steps.classify.outputs.gate }}
+      rust: ${{ steps.classify.outputs.rust }}
       crypto: ${{ steps.classify.outputs.crypto }}
     steps:
       - id: classify
@@ -52,30 +54,47 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           EVENT: ${{ github.event_name }}
+          REF_TYPE: ${{ github.ref_type }}
           HEAD_REF: ${{ github.head_ref }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          BEFORE_SHA: ${{ github.event.before }}
+          CUR_SHA: ${{ github.sha }}
         run: |
           set -euo pipefail
           gate=false
-          case "$EVENT" in pull_request) ;; *) gate=true ;; esac
+          if [ "$EVENT" = workflow_dispatch ] || [ "$REF_TYPE" = tag ]; then
+            gate=true
+          fi
           case "$HEAD_REF" in train/*|rel/*|release/*) gate=true ;; esac
+          rust=true
           crypto=true
-          if [ "$EVENT" = pull_request ]; then
-            if files=$(gh api --paginate "repos/$GITHUB_REPOSITORY/compare/$BASE_SHA...$HEAD_SHA" --jq '.files[].filename'); then
+          range=""
+          if [ "$EVENT" = pull_request ] && [ -n "$BASE_SHA" ] && [ -n "$HEAD_SHA" ]; then
+            range="$BASE_SHA...$HEAD_SHA"
+          elif [ "$EVENT" = push ] && [ "$REF_TYPE" != tag ] && [ -n "$BEFORE_SHA" ] && [ "$BEFORE_SHA" != "0000000000000000000000000000000000000000" ]; then
+            range="$BEFORE_SHA...$CUR_SHA"
+          fi
+          if [ -n "$range" ] && [ "$gate" != true ]; then
+            if files=$(gh api --paginate "repos/$GITHUB_REPOSITORY/compare/$range" --jq '.files[].filename'); then
+              rust=false
               crypto=false
               while IFS= read -r f; do
                 case "$f" in
-                  rtci-crypto/*|rtci-dtls/*|rtci-srtp/*|rtci-sframe/*|Cargo.toml|Cargo.lock|rust-toolchain*|.github/workflows/cargo.yml|.github/workflows/cargo-macos.yml) crypto=true ;;
+                  *.rs|Cargo.toml|*/Cargo.toml|Cargo.lock|rust-toolchain*|.github/workflows/cargo-macos.yml) rust=true ;;
+                esac
+                case "$f" in
+                  rtci-crypto/*|rtci-dtls/*|rtci-srtp/*|rtci-sframe/*|Cargo.lock|rust-toolchain*) crypto=true ;;
                 esac
               done <<< "$files"
             else
-              echo "::warning::could not list the pull request's files; every job runs"
+              echo "::warning::could not list changed files for $range; every job runs"
             fi
           fi
           echo "gate=$gate" >> "$GITHUB_OUTPUT"
+          echo "rust=$rust" >> "$GITHUB_OUTPUT"
           echo "crypto=$crypto" >> "$GITHUB_OUTPUT"
-          echo "gate=$gate crypto=$crypto"
+          echo "gate=$gate rust=$rust crypto=$crypto"
 
   # Self-hosted runners only take a push or a pull request from a branch of this repository. A
   # pull request from a fork runs the `*_fork` jobs on GitHub's runners and never names our
@@ -84,10 +103,12 @@ jobs:
   build_macos:
     timeout-minutes: 20
     name: Build (macos-latest)
+    needs: [changes]
     if: >-
       github.event_name != 'pull_request_target' &&
       (github.event_name != 'pull_request' ||
        github.event.pull_request.head.repo.full_name == github.repository) &&
+      (needs.changes.outputs.gate == 'true' || needs.changes.outputs.rust == 'true') &&
       !cancelled()
     runs-on: [self-hosted, denext-macos-arm64]
     steps:
@@ -116,6 +137,7 @@ jobs:
   # so the check keeps its name, `Test (macOS, default features)`.
   test_macos:
     name: Test (${{ matrix.name }}, default features)
+    needs: [changes]
     runs-on: [self-hosted, denext-macos-arm64]
     # Self-hosted only for a push or a same-repository pull request; never for
     # pull_request_target.
@@ -123,6 +145,7 @@ jobs:
       github.event_name != 'pull_request_target' &&
       (github.event_name != 'pull_request' ||
        github.event.pull_request.head.repo.full_name == github.repository) &&
+      (needs.changes.outputs.gate == 'true' || needs.changes.outputs.rust == 'true') &&
       !cancelled()
     timeout-minutes: 90
     env:

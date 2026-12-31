@@ -11,6 +11,7 @@ name: cargo
 on:
   push:
     branches: [ master, v0.20.x, v0.21.x, v1.x ]
+    tags: [ 'v*' ]
   pull_request:
     branches: [ master, v0.20.x, v0.21.x, v1.x ]
   workflow_dispatch:
@@ -47,7 +48,10 @@ jobs:
     timeout-minutes: 5
     outputs:
       gate: ${{ steps.classify.outputs.gate }}
+      rust: ${{ steps.classify.outputs.rust }}
       crypto: ${{ steps.classify.outputs.crypto }}
+      video: ${{ steps.classify.outputs.video }}
+      c_api: ${{ steps.classify.outputs.c_api }}
       bench_common: ${{ steps.classify.outputs.bench_common }}
     steps:
       - id: classify
@@ -55,36 +59,65 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           EVENT: ${{ github.event_name }}
+          REF_TYPE: ${{ github.ref_type }}
           HEAD_REF: ${{ github.head_ref }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          BEFORE_SHA: ${{ github.event.before }}
+          CUR_SHA: ${{ github.sha }}
         run: |
           set -euo pipefail
           gate=false
-          case "$EVENT" in pull_request) ;; *) gate=true ;; esac
+          if [ "$EVENT" = workflow_dispatch ] || [ "$REF_TYPE" = tag ]; then
+            gate=true
+          fi
           case "$HEAD_REF" in train/*|rel/*|release/*) gate=true ;; esac
+          rust=true
           crypto=true
+          video=true
+          c_api=true
           bench_common=true
-          if [ "$EVENT" = pull_request ]; then
-            if files=$(gh api --paginate "repos/$GITHUB_REPOSITORY/compare/$BASE_SHA...$HEAD_SHA" --jq '.files[].filename'); then
+          range=""
+          if [ "$EVENT" = pull_request ] && [ -n "$BASE_SHA" ] && [ -n "$HEAD_SHA" ]; then
+            range="$BASE_SHA...$HEAD_SHA"
+          elif [ "$EVENT" = push ] && [ "$REF_TYPE" != tag ] && [ -n "$BEFORE_SHA" ] && [ "$BEFORE_SHA" != "0000000000000000000000000000000000000000" ]; then
+            range="$BEFORE_SHA...$CUR_SHA"
+          fi
+          if [ -n "$range" ] && [ "$gate" != true ]; then
+            if files=$(gh api --paginate "repos/$GITHUB_REPOSITORY/compare/$range" --jq '.files[].filename'); then
+              rust=false
               crypto=false
+              video=false
+              c_api=false
               bench_common=false
               while IFS= read -r f; do
                 case "$f" in
-                  rtci-crypto/*|rtci-dtls/*|rtci-srtp/*|rtci-sframe/*|Cargo.toml|Cargo.lock|rust-toolchain*|.github/workflows/cargo.yml|.github/workflows/cargo-macos.yml) crypto=true ;;
+                  *.rs|Cargo.toml|*/Cargo.toml|Cargo.lock|rust-toolchain*|.github/workflows/cargo.yml) rust=true ;;
+                esac
+                case "$f" in
+                  rtci-crypto/*|rtci-dtls/*|rtci-srtp/*|rtci-sframe/*|Cargo.lock|rust-toolchain*) crypto=true ;;
+                esac
+                case "$f" in
+                  rtci-video/*|rtci-capture/*|Cargo.lock|rust-toolchain*) video=true ;;
+                esac
+                case "$f" in
+                  rtci-c/*|src/*|Cargo.lock|rust-toolchain*) c_api=true ;;
                 esac
                 case "$f" in
                   benchmarks/compare/common/*|.github/workflows/cargo.yml) bench_common=true ;;
                 esac
               done <<< "$files"
             else
-              echo "::warning::could not list the pull request's files; every job runs"
+              echo "::warning::could not list changed files for $range; every job runs"
             fi
           fi
           echo "gate=$gate" >> "$GITHUB_OUTPUT"
+          echo "rust=$rust" >> "$GITHUB_OUTPUT"
           echo "crypto=$crypto" >> "$GITHUB_OUTPUT"
+          echo "video=$video" >> "$GITHUB_OUTPUT"
+          echo "c_api=$c_api" >> "$GITHUB_OUTPUT"
           echo "bench_common=$bench_common" >> "$GITHUB_OUTPUT"
-          echo "gate=$gate crypto=$crypto bench_common=$bench_common"
+          echo "gate=$gate rust=$rust crypto=$crypto video=$video c_api=$c_api bench_common=$bench_common"
 
   build:
     # The Windows leg also compiles every test of the workspace (`cargo test --no-run`): the
@@ -92,10 +125,12 @@ jobs:
     # show here, and the tests themselves run on the release gate (`test_platforms`).
     timeout-minutes: 45
     name: Build (${{ matrix.os }})
+    needs: [changes]
     if: >-
       github.event_name != 'pull_request_target' &&
       (github.event_name != 'pull_request' ||
-       github.event.pull_request.head.repo.full_name == github.repository)
+       github.event.pull_request.head.repo.full_name == github.repository) &&
+      (needs.changes.outputs.gate == 'true' || needs.changes.outputs.rust == 'true')
     strategy:
       matrix:
         include:
@@ -142,10 +177,12 @@ jobs:
     # without running the tests again.
     name: Test (default backend) (ubuntu-latest)
     runs-on: [self-hosted, denext-linux-x64]
+    needs: [changes]
     if: >-
       github.event_name != 'pull_request_target' &&
       (github.event_name != 'pull_request' ||
-       github.event.pull_request.head.repo.full_name == github.repository)
+       github.event.pull_request.head.repo.full_name == github.repository) &&
+      (needs.changes.outputs.gate == 'true' || needs.changes.outputs.rust == 'true')
     # No incremental cache and no debug info (panics still print file:line): the test build of
     # the whole workspace filled the self-hosted Windows runner's disk (56 GB build directory).
     env:
@@ -412,10 +449,12 @@ jobs:
     timeout-minutes: 30
     name: Feature chrome-defaults (check, profile tests)
     runs-on: [self-hosted, denext-linux-x64]
+    needs: [changes]
     if: >-
       github.event_name != 'pull_request_target' &&
       (github.event_name != 'pull_request' ||
-       github.event.pull_request.head.repo.full_name == github.repository)
+       github.event.pull_request.head.repo.full_name == github.repository) &&
+      (needs.changes.outputs.gate == 'true' || needs.changes.outputs.rust == 'true')
     env:
       CARGO_INCREMENTAL: 0
       CARGO_PROFILE_DEV_DEBUG: 0
@@ -454,10 +493,12 @@ jobs:
     timeout-minutes: 30
     name: Feature ecdsa-rfc6979 (RFC 6979 vectors, both providers, without the feature)
     runs-on: [self-hosted, denext-linux-x64]
+    needs: [changes]
     if: >-
       github.event_name != 'pull_request_target' &&
       (github.event_name != 'pull_request' ||
-       github.event.pull_request.head.repo.full_name == github.repository)
+       github.event.pull_request.head.repo.full_name == github.repository) &&
+      (needs.changes.outputs.gate == 'true' || needs.changes.outputs.crypto == 'true')
     env:
       CARGO_INCREMENTAL: 0
       CARGO_PROFILE_DEV_DEBUG: 0
@@ -503,11 +544,13 @@ jobs:
     runs-on: [self-hosted, denext-linux-x64]
     # Self-hosted only for a push or a same-repository pull request; never for
     # pull_request_target.
+    needs: [changes]
     if: >-
       github.event_name != 'pull_request_target' &&
       (github.event_name != 'pull_request' ||
        github.event.pull_request.head.repo.full_name == github.repository) &&
-      !cancelled()
+      !cancelled() &&
+      (needs.changes.outputs.gate == 'true' || needs.changes.outputs.video == 'true')
     timeout-minutes: 45
     env:
       CARGO_INCREMENTAL: 0
@@ -567,10 +610,12 @@ jobs:
   libvpx_releases:
     name: rtci-video libvpx backend (${{ matrix.os }})
     runs-on: [self-hosted, denext-linux-x64]
+    needs: [changes]
     if: >-
       github.event_name != 'pull_request_target' &&
       (github.event_name != 'pull_request' ||
-       github.event.pull_request.head.repo.full_name == github.repository)
+       github.event.pull_request.head.repo.full_name == github.repository) &&
+      (needs.changes.outputs.gate == 'true' || needs.changes.outputs.video == 'true')
     timeout-minutes: 30
     strategy:
       fail-fast: false
@@ -603,10 +648,12 @@ jobs:
     timeout-minutes: 30
     name: Feature performance-defaults (check, profile tests)
     runs-on: [self-hosted, denext-linux-x64]
+    needs: [changes]
     if: >-
       github.event_name != 'pull_request_target' &&
       (github.event_name != 'pull_request' ||
-       github.event.pull_request.head.repo.full_name == github.repository)
+       github.event.pull_request.head.repo.full_name == github.repository) &&
+      (needs.changes.outputs.gate == 'true' || needs.changes.outputs.rust == 'true')
     env:
       CARGO_INCREMENTAL: 0
       CARGO_PROFILE_DEV_DEBUG: 0
@@ -832,10 +879,12 @@ jobs:
     timeout-minutes: 20
     name: rtci-crypto (${{ matrix.name }})
     runs-on: [self-hosted, denext-linux-x64]
+    needs: [changes]
     if: >-
       github.event_name != 'pull_request_target' &&
       (github.event_name != 'pull_request' ||
-       github.event.pull_request.head.repo.full_name == github.repository)
+       github.event.pull_request.head.repo.full_name == github.repository) &&
+      (needs.changes.outputs.gate == 'true' || needs.changes.outputs.crypto == 'true')
     # No incremental cache and no debug info (panics still print file:line): the test build of
     # the whole workspace filled the self-hosted Windows runner's disk (56 GB build directory).
     env:
@@ -872,10 +921,12 @@ jobs:
     timeout-minutes: 40
     name: rtci-crypto (no built-in, custom provider)
     runs-on: [self-hosted, denext-linux-x64]
+    needs: [changes]
     if: >-
       github.event_name != 'pull_request_target' &&
       (github.event_name != 'pull_request' ||
-       github.event.pull_request.head.repo.full_name == github.repository)
+       github.event.pull_request.head.repo.full_name == github.repository) &&
+      (needs.changes.outputs.gate == 'true' || needs.changes.outputs.crypto == 'true')
     # No incremental cache and no debug info (panics still print file:line): the test build of
     # the whole workspace filled the self-hosted Windows runner's disk (56 GB build directory).
     env:
@@ -911,10 +962,12 @@ jobs:
     timeout-minutes: 75
     name: Workspace (${{ matrix.name }})
     runs-on: [self-hosted, denext-linux-x64]
+    needs: [changes]
     if: >-
       github.event_name != 'pull_request_target' &&
       (github.event_name != 'pull_request' ||
-       github.event.pull_request.head.repo.full_name == github.repository)
+       github.event.pull_request.head.repo.full_name == github.repository) &&
+      (needs.changes.outputs.gate == 'true' || needs.changes.outputs.rust == 'true')
     # The whole workspace's test build of every feature set outgrew the hosted runner's disk
     # ("No space left on device"): no incremental cache and no debug info (panics still print
     # file:line). The `df -h` step at the end measures the headroom.
@@ -976,10 +1029,12 @@ jobs:
     timeout-minutes: 20
     name: Standalone crates (${{ matrix.backend }})
     runs-on: [self-hosted, denext-linux-x64]
+    needs: [changes]
     if: >-
       github.event_name != 'pull_request_target' &&
       (github.event_name != 'pull_request' ||
-       github.event.pull_request.head.repo.full_name == github.repository)
+       github.event.pull_request.head.repo.full_name == github.repository) &&
+      (needs.changes.outputs.gate == 'true' || needs.changes.outputs.crypto == 'true')
     strategy:
       fail-fast: false
       matrix:
@@ -1114,10 +1169,12 @@ jobs:
     timeout-minutes: 30
     name: MSRV (rust-version, all features)
     runs-on: [self-hosted, denext-linux-x64]
+    needs: [changes]
     if: >-
       github.event_name != 'pull_request_target' &&
       (github.event_name != 'pull_request' ||
-       github.event.pull_request.head.repo.full_name == github.repository)
+       github.event.pull_request.head.repo.full_name == github.repository) &&
+      needs.changes.outputs.gate == 'true'
     env:
       CARGO_RESOLVER_INCOMPATIBLE_RUST_VERSIONS: fallback
     steps:
@@ -1155,10 +1212,12 @@ jobs:
     name: Capacity instrument (release ensemble)
     timeout-minutes: 45
     runs-on: [self-hosted, denext-linux-x64]
+    needs: [changes]
     if: >-
       github.event_name != 'pull_request_target' &&
       (github.event_name != 'pull_request' ||
-       github.event.pull_request.head.repo.full_name == github.repository)
+       github.event.pull_request.head.repo.full_name == github.repository) &&
+      needs.changes.outputs.gate == 'true'
     env:
       CARGO_INCREMENTAL: 0
     steps:
@@ -1191,10 +1250,12 @@ jobs:
     timeout-minutes: 45
     name: Check rustfmt style && run clippy
     runs-on: [self-hosted, denext-linux-x64]
+    needs: [changes]
     if: >-
       github.event_name != 'pull_request_target' &&
       (github.event_name != 'pull_request' ||
-       github.event.pull_request.head.repo.full_name == github.repository)
+       github.event.pull_request.head.repo.full_name == github.repository) &&
+      (needs.changes.outputs.gate == 'true' || needs.changes.outputs.rust == 'true')
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
@@ -1232,10 +1293,12 @@ jobs:
     timeout-minutes: 25
     name: C API (rtci-c, header drift, CMake, C11 & C++17 examples)
     runs-on: [self-hosted, denext-linux-x64]
+    needs: [changes]
     if: >-
       github.event_name != 'pull_request_target' &&
       (github.event_name != 'pull_request' ||
-       github.event.pull_request.head.repo.full_name == github.repository)
+       github.event.pull_request.head.repo.full_name == github.repository) &&
+      (needs.changes.outputs.gate == 'true' || needs.changes.outputs.c_api == 'true')
     env:
       CARGO_INCREMENTAL: 0
       CARGO_PROFILE_DEV_DEBUG: 0
@@ -1280,10 +1343,12 @@ jobs:
     timeout-minutes: 30
     name: FIPS 140-3 (crypto-aws-lc-fips)
     runs-on: [self-hosted, denext-linux-x64]
+    needs: [changes]
     if: >-
       github.event_name != 'pull_request_target' &&
       (github.event_name != 'pull_request' ||
-       github.event.pull_request.head.repo.full_name == github.repository)
+       github.event.pull_request.head.repo.full_name == github.repository) &&
+      (needs.changes.outputs.gate == 'true' || needs.changes.outputs.crypto == 'true')
     env:
       CARGO_INCREMENTAL: 0
       CARGO_PROFILE_DEV_DEBUG: 0
