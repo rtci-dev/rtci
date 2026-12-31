@@ -75,11 +75,22 @@ jobs:
         if: steps.baseline.outputs.tag != '' && runner.environment == 'github-hosted'
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
-      - name: Install cargo-semver-checks
+      # Pinned v0.52.0 with SHA-256 verification: v0.51.0 (installed by older install-action
+      # manifests) had a 1,145s / OOM Trustfall regression on rtci-datachannel & rtci-dtls
+      # that v0.52.0 fixes (10ms per crate).
+      - name: Install cargo-semver-checks (v0.52.0)
         if: steps.baseline.outputs.tag != ''
-        uses: taiki-e/install-action@75a7c0f87bd666af3cdb75c5b9e9d03ab6044e6f # v2.90.6
-        with:
-          tool: cargo-semver-checks
+        run: |
+          set -euo pipefail
+          archive="$RUNNER_TEMP/cargo-semver-checks.tar.gz"
+          curl -sSfL --retry 3 -o "$archive" \
+            "https://github.com/obi1kenobi/cargo-semver-checks/releases/download/v0.52.0/cargo-semver-checks-x86_64-unknown-linux-musl.tar.gz"
+          echo "4fc67b86b97db25d0bb8b0b0b90210cdf59289c19af5b2ab75e1f6b6c2afc771  $archive" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/bin"
+          tar xzf "$archive" -C "$RUNNER_TEMP/bin" --strip-components=0 cargo-semver-checks
+          chmod +x "$RUNNER_TEMP/bin/cargo-semver-checks"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/bin/cargo-semver-checks" semver-checks --version
 
       # Only the publishable crates that the baseline release also has are compared: a crate
       # new since the release has nothing to be compared with.
