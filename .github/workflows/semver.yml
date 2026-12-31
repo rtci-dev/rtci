@@ -63,6 +63,10 @@ jobs:
         with:
           toolchain: stable
 
+      - name: Setup Rust cache (sccache / mtimes)
+        if: steps.baseline.outputs.tag != ''
+        uses: ./.github/actions/setup-rust-cache
+
       - name: Cache cargo registry and build artifacts
         if: steps.baseline.outputs.tag != '' && runner.environment == 'github-hosted'
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3

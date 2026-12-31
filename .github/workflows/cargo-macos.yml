@@ -92,6 +92,7 @@ jobs:
     runs-on: [self-hosted, denext-macos-arm64]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: ./.github/actions/setup-rust-cache
       - name: Build
         run: cargo build --verbose
 
@@ -106,6 +107,7 @@ jobs:
       github.event.pull_request.head.repo.full_name != github.repository
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: ./.github/actions/setup-rust-cache
       - name: Build
         run: cargo build --verbose
 
@@ -142,6 +144,7 @@ jobs:
           toolchain: stable
       # GitHub's runners only (see cargo.yml's `test_platforms`): on our macOS runner the
       # workspace build takes as long with a restored cache as without.
+      - uses: ./.github/actions/setup-rust-cache
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         if: runner.environment == 'github-hosted'
       # On GitHub's macOS image the multicast route leads to an interface that cannot carry it:
@@ -238,6 +241,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           toolchain: ${{ steps.toolchain.outputs.version }}
+      - uses: ./.github/actions/setup-rust-cache
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         if: runner.environment == 'github-hosted'
         with:

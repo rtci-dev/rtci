@@ -1,0 +1,34 @@
+name: Setup Rust cache (sccache + deterministic mtimes)
+description: >-
+  Restores deterministic git-blob mtimes on GitHub-hosted runners (so Cargo
+  skips unchanged workspace crates after Swatinem/rust-cache restores target/)
+  and enables fail-open LAN WebDAV sccache on non-tag self-hosted runners.
+inputs:
+  sccache:
+    description: Set to 'false' to force sccache off (e.g. hermetic FIPS or coverage builds)
+    required: false
+    default: 'true'
+  sccache-endpoint:
+    description: Optional fallback WebDAV endpoint if the runner env does not set SCCACHE_WEBDAV_ENDPOINT
+    required: false
+    default: ''
+runs:
+  using: composite
+  steps:
+    - name: Restore deterministic git-blob mtimes (GitHub-hosted)
+      if: runner.environment == 'github-hosted'
+      shell: bash
+      run: |
+        if command -v python3 >/dev/null 2>&1; then
+          python3 -I .github/scripts/restore_mtime.py
+        elif command -v python >/dev/null 2>&1; then
+          python -I .github/scripts/restore_mtime.py
+        fi
+
+    - name: Configure LAN sccache (self-hosted)
+      if: runner.environment == 'self-hosted'
+      shell: bash
+      env:
+        CACHE_OFF: ${{ github.ref_type == 'tag' || inputs.sccache == 'false' }}
+        VAR_SCCACHE_WEBDAV_ENDPOINT: ${{ inputs.sccache-endpoint }}
+      run: bash .github/scripts/setup_sccache.sh
