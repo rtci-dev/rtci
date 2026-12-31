@@ -58,7 +58,7 @@ jobs:
       contents: read
       packages: write
     env:
-      IMAGE_REPO: ghcr.io/brainwires/rtc-testenv
+      IMAGE_REPO: ghcr.io/rtci-dev/rtc-testenv
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
@@ -107,7 +107,7 @@ jobs:
       contents: read
       packages: read
     env:
-      IMAGE_REPO: ghcr.io/brainwires/rtc-testenv
+      IMAGE_REPO: ghcr.io/rtci-dev/rtc-testenv
       TESTENV_STAGES: unit
       TESTENV_PART: unit-${{ matrix.shard }}
       RTC_TESTENV_UNIT_SHARD: ${{ matrix.shard }}/${{ strategy.job-total }}
@@ -142,8 +142,8 @@ jobs:
           read -r -a stages <<< "$STAGES"
           for stage in "${stages[@]}"; do
             case "$stage" in
-              unit|layers|env|interop|android) ;;
-              *) echo "::error::unknown stage: $stage (expected unit, layers, env, interop or android)"; exit 1 ;;
+              unit|layers|env|interop|ios|android) ;;
+              *) echo "::error::unknown stage: $stage (expected unit, layers, env, interop, ios or android)"; exit 1 ;;
             esac
           done
           # This job's own stages (the job's TESTENV_STAGES; the input picked the job).
@@ -192,7 +192,7 @@ jobs:
       contents: read
       packages: read
     env:
-      IMAGE_REPO: ghcr.io/brainwires/rtc-testenv
+      IMAGE_REPO: ghcr.io/rtci-dev/rtc-testenv
       TESTENV_STAGES: layers
       TESTENV_PART: layers
     steps: *test-env-steps
@@ -217,7 +217,7 @@ jobs:
       contents: read
       packages: read
     env:
-      IMAGE_REPO: ghcr.io/brainwires/rtc-testenv
+      IMAGE_REPO: ghcr.io/rtci-dev/rtc-testenv
       TESTENV_STAGES: env
       TESTENV_PART: env
     steps: *test-env-steps
@@ -244,13 +244,16 @@ jobs:
       contents: read
       packages: read
     env:
-      IMAGE_REPO: ghcr.io/brainwires/rtc-testenv
+      IMAGE_REPO: ghcr.io/rtci-dev/rtc-testenv
       TESTENV_STAGES: interop
       TESTENV_PART: interop-${{ matrix.shard }}
       RTC_INTEROP_SHARD: ${{ matrix.shard }}
     steps: *test-env-steps
 
-  # Native macOS Safari and iOS Simulator Safari (W3C WebDriver via safaridriver, Roadmap #105).
+  # Native macOS Safari (W3C WebDriver via safaridriver, Roadmap #105).
+  # Note: safari-ios requires full Xcode + iOS Simulator (xcrun simctl), which is not
+  # installed on the lightweight CLT-only self-hosted macOS VM; run it via `interop-ios`
+  # when dispatched with `ios` in stages on a full-Xcode host.
   interop-macos:
     name: interop (${{ matrix.shard }})
     runs-on: [self-hosted, denext-macos-arm64]
@@ -264,7 +267,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [ safari-macos, safari-ios ]
+        shard: [ safari-macos ]
     permissions:
       contents: read
     steps:
@@ -560,8 +563,15 @@ jobs:
           # Every peer interop/run.sh would run (a directory with a peer.json).
           peers=()
           for d in scripts/test-env/peers/*/; do [ -f "$d/peer.json" ] && peers+=("$(basename "$d")"); done
+          browsers="chromium,firefox,webkit,safari-macos,edge-windows"
+          for dir in shards/test-env-interop-safari-ios-*/; do
+            if [ -f "$dir/interop-results.json" ]; then
+              browsers="$browsers,safari-ios"
+              break
+            fi
+          done
           rc=0
-          RTC_INTEROP_BROWSERS="chromium,firefox,webkit,safari-macos,safari-ios,edge-windows" \
+          RTC_INTEROP_BROWSERS="$browsers" \
             RTC_INTEROP_PEERS=$(IFS=,; echo "${peers[*]}") \
             RTC_INTEROP_SFUS="mediasoup,janus,livekit" \
             node scripts/test-env/interop/gate.mjs "$A/interop-summary.json" > "$A/interop-gate.txt" 2>&1 || rc=$?
@@ -594,7 +604,7 @@ jobs:
       contents: read
       packages: read
     env:
-      IMAGE_REPO: ghcr.io/brainwires/rtc-testenv
+      IMAGE_REPO: ghcr.io/rtci-dev/rtc-testenv
       TESTENV_STAGES: unit env interop
       TESTENV_PART: fork
     steps: *test-env-steps

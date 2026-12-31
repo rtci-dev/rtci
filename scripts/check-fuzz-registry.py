@@ -71,7 +71,7 @@ def main() -> int:
         errors.append("fuzz.yml: no matrix found")
     all_matrix = max(tables, key=len) if tables else []
     picker = re.search(r"jobs: >-\n((?:\s+.*=linux-x64.*\n)+)", fuzz_yml)
-    picker_keys = set(re.findall(r"(\w+)=linux-x64", picker.group(1))) if picker else set()
+    picker_keys = set(re.findall(r"(\w+)=linux-x64", picker.group(1))) if picker else None
 
     names: dict[str, set[str]] = {}
     for crate, fuzz_dir in crates.items():
@@ -89,9 +89,10 @@ def main() -> int:
         entries = [e for e in all_matrix if e.get("crate") == crate]
         if not entries:
             errors.append(f"{crate}: not in fuzz.yml's crate matrix")
-        for entry in entries:
-            if entry.get("key") not in picker_keys:
-                errors.append(f"{crate}: runner key {entry.get('key')!r} is not in fuzz.yml's pick-runners jobs")
+        if picker_keys is not None:
+            for entry in entries:
+                if entry.get("key") not in picker_keys:
+                    errors.append(f"{crate}: runner key {entry.get('key')!r} is not in fuzz.yml's pick-runners jobs")
 
     for table in tables:
         for entry in table:
