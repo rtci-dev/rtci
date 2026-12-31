@@ -11,7 +11,8 @@ the released sections below stay byte for byte what their tags have
 definitions at the end of the file belong to the upstream entries under "Upstream changes
 merged"; the first definition of a label is the one that counts. -->
 
-[Unreleased]: https://github.com/rtci-dev/rtci/compare/v1.7.1...HEAD
+[Unreleased]: https://github.com/rtci-dev/rtci/compare/v1.7.2...HEAD
+[1.7.2]: https://github.com/rtci-dev/rtci/compare/v1.7.1...v1.7.2
 [1.7.1]: https://github.com/rtci-dev/rtci/compare/v1.7.0...v1.7.1
 [1.7.0]: https://github.com/rtci-dev/rtci/compare/v1.6.1...v1.7.0
 [1.6.1]: https://github.com/rtci-dev/rtci/compare/v1.6.0...v1.6.1
@@ -63,6 +64,15 @@ merged"; the first definition of a label is the one that counts. -->
 [0.21.1+brainwires.1]: https://github.com/rtci-dev/rtci/releases/tag/v0.21.1+brainwires.1
 
 ## [Unreleased]
+
+## [1.7.2] - 2026-12-31
+
+Patch release across all 31 published crates under Semantic Versioning 2.0.0 (100% backwards compatible with `1.7.x`, `1.6.x`, `1.5.x`, `1.4.x`, `1.3.x`, `1.2.x`, `1.1.x`, and `1.0.x`), fixing media pacing when no congestion-control feedback is negotiated in SDP.
+
+### Fixed
+- **Bypass pacer and suppress `availableOutgoingBitrate` without negotiated congestion feedback (`rtci-interceptor`, `rtci`, `#253`):**
+  - Added `stream_negotiated_congestion_feedback` (`ack ccfb`, `transport-cc`, or `goog-remb`), `CongestionControlBuilder::with_require_negotiated_feedback(bool)`, `PacerBuilder::with_require_negotiated_feedback(bool)`, and `DefaultInterceptorOptions::require_negotiated_congestion_feedback` (enabled by default in `DefaultMediaChain` while preserving the zero-vtable fast path).
+  - When SDP strips all congestion feedback and no external bitrate bound (`remb`, `tmmbr`, `breaker`, `session_max`) is active, video streams are no longer paced at GCC's 300 kb/s initial rate or dropped by `PacerQueueOverflow::Drop`, and plain RTCP Receiver Reports no longer fabricate `availableOutgoingBitrate` in `RTCStatsReport`.
 
 ## [1.7.1] - 2026-12-30
 
