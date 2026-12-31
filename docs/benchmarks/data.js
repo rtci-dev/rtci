@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798672075795,
+  "lastUpdate": 1798691585610,
   "repoUrl": "https://github.com/rtci-dev/rtci",
   "entries": {
     "WebRTC-RS Criterion Benchmarks": [
@@ -114455,6 +114455,978 @@ window.BENCHMARK_DATA = {
             "name": "SCTP/reconfig-every-stream-answers/4000-x200",
             "value": 9575681,
             "range": "± 2086110",
+            "unit": "ns/iter"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "joshguyette@yahoo.com",
+            "name": "Josh Guyette",
+            "username": "nightness"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "09f1f06be70030d98d6d0375d42d35406056c7cb",
+          "message": "Merge pull request #251 from rtci-dev/fix/self-hosted-ci-green\n\nci: fix self-hosted CI across cargo, coverage, fuzz-registry, and test-env",
+          "timestamp": "2026-12-30T19:57:04-06:00",
+          "tree_id": "da5f17988eb6b443db56d6148ca5fbe96b10103b",
+          "url": "https://github.com/rtci-dev/rtci/commit/09f1f06be70030d98d6d0375d42d35406056c7cb"
+        },
+        "date": 1798691582878,
+        "tool": "cargo",
+        "benches": [
+          {
+            "name": "RTP/MarshalTo",
+            "value": 14,
+            "range": "± 9",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "RTP/Marshal",
+            "value": 51,
+            "range": "± 20",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "RTP/Unmarshal",
+            "value": 107,
+            "range": "± 71",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "RTCP/SenderReport MarshalTo",
+            "value": 15,
+            "range": "± 19",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "RTCP/SenderReport Marshal",
+            "value": 25,
+            "range": "± 5",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "RTCP/SenderReport Unmarshal",
+            "value": 93,
+            "range": "± 79",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "RTCP/ReceiverReport MarshalTo",
+            "value": 11,
+            "range": "± 3",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "RTCP/ReceiverReport Marshal",
+            "value": 27,
+            "range": "± 5",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "RTCP/ReceiverReport Unmarshal",
+            "value": 94,
+            "range": "± 30",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "RTCP/PictureLossIndication MarshalTo",
+            "value": 1,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "RTCP/PictureLossIndication Marshal",
+            "value": 24,
+            "range": "± 16",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "RTCP/PictureLossIndication Unmarshal",
+            "value": 82,
+            "range": "± 29",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "RTCP/TransportLayerNack MarshalTo",
+            "value": 4,
+            "range": "± 1",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "RTCP/TransportLayerNack Marshal",
+            "value": 37,
+            "range": "± 15",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "RTCP/TransportLayerNack Unmarshal",
+            "value": 156,
+            "range": "± 129",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "RTCP/Goodbye MarshalTo",
+            "value": 20,
+            "range": "± 15",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "RTCP/Goodbye Marshal",
+            "value": 52,
+            "range": "± 29",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "RTCP/Goodbye Unmarshal",
+            "value": 188,
+            "range": "± 190",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "RTCP/SourceDescription MarshalTo",
+            "value": 70,
+            "range": "± 73",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "RTCP/SourceDescription Marshal",
+            "value": 60,
+            "range": "± 20",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "RTCP/SourceDescription Unmarshal",
+            "value": 191,
+            "range": "± 116",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "RTCP/Compound Unmarshal",
+            "value": 258,
+            "range": "± 197",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "RTCP/Compound Marshal",
+            "value": 53,
+            "range": "± 31",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "STUN/BenchmarkMappedAddress_AddTo",
+            "value": 67,
+            "range": "± 203",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "STUN/BenchmarkAlternateServer_AddTo",
+            "value": 68,
+            "range": "± 202",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "STUN/BenchmarkMessage_GetNotFound",
+            "value": 5,
+            "range": "± 1",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "STUN/BenchmarkMessage_Get",
+            "value": 15,
+            "range": "± 5",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "STUN/BenchmarkErrorCode_AddTo",
+            "value": 71,
+            "range": "± 70",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "STUN/BenchmarkErrorCodeAttribute_AddTo",
+            "value": 50,
+            "range": "± 22",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "STUN/BenchmarkErrorCodeAttribute_GetFrom",
+            "value": 30,
+            "range": "± 15",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "STUN/BenchmarkFingerprint_AddTo",
+            "value": 64,
+            "range": "± 35",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "STUN/BenchmarkFingerprint_Check",
+            "value": 42,
+            "range": "± 16",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "STUN/BenchmarkBuildOverhead/Build",
+            "value": 304,
+            "range": "± 268",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "STUN/BenchmarkBuildOverhead/Raw",
+            "value": 145,
+            "range": "± 78",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "STUN/BenchmarkMessageIntegrity_AddTo",
+            "value": 240,
+            "range": "± 184",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "STUN/BenchmarkMessageIntegrity_Check",
+            "value": 335,
+            "range": "± 176",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "STUN/BenchmarkMessage_Write",
+            "value": 47,
+            "range": "± 29",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "STUN/BenchmarkMessageType_Value",
+            "value": 0,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "STUN/BenchmarkMessage_WriteTo",
+            "value": 2,
+            "range": "± 3",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "STUN/BenchmarkMessage_ReadFrom",
+            "value": 19,
+            "range": "± 5",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "STUN/BenchmarkMessage_ReadBytes",
+            "value": 12,
+            "range": "± 8",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "STUN/BenchmarkIsMessage",
+            "value": 0,
+            "range": "± 1",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "STUN/BenchmarkMessage_NewTransactionID",
+            "value": 20,
+            "range": "± 10",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "STUN/BenchmarkMessageFull",
+            "value": 193,
+            "range": "± 148",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "STUN/BenchmarkMessageFullHardcore",
+            "value": 84,
+            "range": "± 31",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "STUN/BenchmarkMessage_WriteHeader",
+            "value": 2,
+            "range": "± 1",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "STUN/BenchmarkMessage_CloneTo",
+            "value": 40,
+            "range": "± 8",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "STUN/BenchmarkMessage_AddTo",
+            "value": 1,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "STUN/BenchmarkDecode",
+            "value": 22,
+            "range": "± 4",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "STUN/BenchmarkUsername_AddTo",
+            "value": 18,
+            "range": "± 6",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "STUN/BenchmarkUsername_GetFrom",
+            "value": 17,
+            "range": "± 3",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "STUN/BenchmarkNonce_AddTo",
+            "value": 25,
+            "range": "± 8",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "STUN/BenchmarkNonce_AddTo_BadLength",
+            "value": 4,
+            "range": "± 1",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "STUN/BenchmarkNonce_GetFrom",
+            "value": 14,
+            "range": "± 3",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "STUN/BenchmarkUnknownAttributes/AddTo",
+            "value": 25,
+            "range": "± 3",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "STUN/BenchmarkUnknownAttributes/GetFrom",
+            "value": 14,
+            "range": "± 10",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "STUN/BenchmarkXOR",
+            "value": 21,
+            "range": "± 6",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "STUN/BenchmarkXORMappedAddress_AddTo",
+            "value": 64,
+            "range": "± 12",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "STUN/BenchmarkXORMappedAddress_GetFrom",
+            "value": 50,
+            "range": "± 19",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SDP/Marshal",
+            "value": 1163,
+            "range": "± 922",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SDP/Unmarshal",
+            "value": 3666,
+            "range": "± 353",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SRTP/Encrypt/RTP",
+            "value": 985,
+            "range": "± 504",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SRTP/Decrypt/RTP",
+            "value": 988,
+            "range": "± 421",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SRTP/Encrypt/RTCP",
+            "value": 180,
+            "range": "± 58",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SRTP/Decrypt/RTCP",
+            "value": 187,
+            "range": "± 48",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SRTP/Encrypt/RTP/AEAD-AES-128-GCM/ring",
+            "value": 294,
+            "range": "± 272",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SRTP/Decrypt/RTP/AEAD-AES-128-GCM/ring",
+            "value": 279,
+            "range": "± 170",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SRTP/Encrypt/RTP-again/AEAD-AES-128-GCM/ring",
+            "value": 371,
+            "range": "± 83",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SRTP/Encrypt/RTP-160B/AEAD-AES-128-GCM/ring",
+            "value": 173,
+            "range": "± 31",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SRTP/Decrypt/RTP-160B/AEAD-AES-128-GCM/ring",
+            "value": 146,
+            "range": "± 29",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SRTP/Encrypt/RTP/AEAD-AES-256-GCM/ring",
+            "value": 309,
+            "range": "± 27",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SRTP/Decrypt/RTP/AEAD-AES-256-GCM/ring",
+            "value": 297,
+            "range": "± 32",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SRTP/Encrypt/RTP-160B/AEAD-AES-256-GCM/ring",
+            "value": 164,
+            "range": "± 48",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SRTP/Decrypt/RTP-160B/AEAD-AES-256-GCM/ring",
+            "value": 154,
+            "range": "± 9",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SRTP/Encrypt/RTP/AES-CM-HMAC-SHA1-80/ring",
+            "value": 946,
+            "range": "± 350",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SRTP/Decrypt/RTP/AES-CM-HMAC-SHA1-80/ring",
+            "value": 920,
+            "range": "± 46",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SRTP/Encrypt/RTP-again/AES-CM-HMAC-SHA1-80/ring",
+            "value": 993,
+            "range": "± 130",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SRTP/Encrypt/RTP-160B/AES-CM-HMAC-SHA1-80/ring",
+            "value": 244,
+            "range": "± 39",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SRTP/Decrypt/RTP-160B/AES-CM-HMAC-SHA1-80/ring",
+            "value": 250,
+            "range": "± 12",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SRTP/Setup/AES-128-CM-HMAC-SHA1-80/ring",
+            "value": 2185,
+            "range": "± 172",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SRTP/Setup/AEAD-AES-128-GCM/ring",
+            "value": 1553,
+            "range": "± 127",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "TURN/BenchmarkIsChannelData",
+            "value": 1,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "TURN/BenchmarkChannelData_Encode",
+            "value": 2,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "TURN/BenchmarkChannelData_Decode",
+            "value": 18,
+            "range": "± 4",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "TURN/BenchmarkChannelNumber/AddTo",
+            "value": 44,
+            "range": "± 8",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "TURN/BenchmarkChannelNumber/GetFrom",
+            "value": 10,
+            "range": "± 13",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "TURN/BenchmarkData/AddTo",
+            "value": 18,
+            "range": "± 7",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "TURN/BenchmarkData/AddToRaw",
+            "value": 19,
+            "range": "± 7",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "TURN/BenchmarkLifetime/AddTo",
+            "value": 42,
+            "range": "± 4",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "TURN/BenchmarkLifetime/GetFrom",
+            "value": 10,
+            "range": "± 3",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Media/Buffer/Interleaved to Deinterleaved",
+            "value": 118363,
+            "range": "± 23286",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Media/Buffer/Deinterleaved to Interleaved",
+            "value": 121869,
+            "range": "± 15729",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "DTLS/Setup/AES-128-GCM/ring",
+            "value": 868,
+            "range": "± 70",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "DTLS/Encrypt/AES-128-GCM/ring",
+            "value": 239,
+            "range": "± 5",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "DTLS/Decrypt/AES-128-GCM/ring",
+            "value": 256,
+            "range": "± 22",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "DTLS/Setup/AES-256-CBC/ring",
+            "value": 1026,
+            "range": "± 113",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "DTLS/Encrypt/AES-256-CBC/ring",
+            "value": 3190,
+            "range": "± 67",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "DTLS/Decrypt/AES-256-CBC/ring",
+            "value": 2258,
+            "range": "± 280",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "DTLS/Setup/AES-128-CCM/ring",
+            "value": 567,
+            "range": "± 53",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "DTLS/Encrypt/AES-128-CCM/ring",
+            "value": 1576,
+            "range": "± 59",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "DTLS/Decrypt/AES-128-CCM/ring",
+            "value": 1489,
+            "range": "± 40",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "DTLS/Setup/AES-128-CCM-8/ring",
+            "value": 572,
+            "range": "± 38",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "DTLS/Encrypt/AES-128-CCM-8/ring",
+            "value": 1551,
+            "range": "± 72",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "DTLS/Decrypt/AES-128-CCM-8/ring",
+            "value": 1512,
+            "range": "± 390",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "DTLS/Setup/CHACHA20-POLY1305/ring",
+            "value": 727,
+            "range": "± 173",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "DTLS/Encrypt/CHACHA20-POLY1305/ring",
+            "value": 782,
+            "range": "± 45",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "DTLS/Decrypt/CHACHA20-POLY1305/ring",
+            "value": 943,
+            "range": "± 393",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "DTLS/Record/DTLS-1.3/AES-128-GCM/ring",
+            "value": 788,
+            "range": "± 123",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "DTLS/Record/DTLS-1.3/CHACHA20-POLY1305/ring",
+            "value": 1986,
+            "range": "± 383",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "DTLS/Handshake/DTLS-1.2/ring",
+            "value": 462650,
+            "range": "± 356030",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Interceptor/Pacer/write+poll",
+            "value": 80,
+            "range": "± 24",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Interceptor/NackResponder/buffer",
+            "value": 70,
+            "range": "± 12",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Interceptor/NackResponder/buffer+answer",
+            "value": 1208,
+            "range": "± 141",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Interceptor/NackResponder/nack-75-full-memory",
+            "value": 492088,
+            "range": "± 59395",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Interceptor/Gcc/feedback-10",
+            "value": 2495,
+            "range": "± 148",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Interceptor/Ulpfec/encode-10x1200",
+            "value": 1397,
+            "range": "± 212",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SCTP/recv-reverse-fragments/unordered-4096",
+            "value": 530208,
+            "range": "± 107584",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SCTP/recv-reverse-fragments/unordered-16384",
+            "value": 2247842,
+            "range": "± 350259",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SCTP/recv-reverse-fragments/ordered-4096",
+            "value": 630717,
+            "range": "± 133590",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SCTP/recv-reverse-fragments/ordered-16384",
+            "value": 3857643,
+            "range": "± 1019817",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SCTP/part-candidate-run/ordered-4096",
+            "value": 618775,
+            "range": "± 162263",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SCTP/part-candidate-run/ordered-16384",
+            "value": 2242909,
+            "range": "± 627868",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SCTP/part-candidate-run/unordered-4096",
+            "value": 498260,
+            "range": "± 101213",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SCTP/part-candidate-run/unordered-16384",
+            "value": 1973670,
+            "range": "± 131683",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SCTP/part-candidate-run/idata-4096",
+            "value": 1255663,
+            "range": "± 110346",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SCTP/part-candidate-run/idata-16384",
+            "value": 5511829,
+            "range": "± 587459",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SCTP/part-candidate-messages/unordered-4096",
+            "value": 2735538,
+            "range": "± 301825",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SCTP/part-candidate-messages/unordered-16384",
+            "value": 12134780,
+            "range": "± 1202616",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SCTP/part-candidate-messages/idata-4096",
+            "value": 9882140,
+            "range": "± 843338",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SCTP/part-candidate-messages/idata-16384",
+            "value": 47975497,
+            "range": "± 4595543",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SCTP/part-candidate-messages/ordered-4096",
+            "value": 8482902,
+            "range": "± 747590",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SCTP/part-candidate-messages/ordered-16384",
+            "value": 43612019,
+            "range": "± 3165897",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SCTP/orphan-looks/4096",
+            "value": 8869722,
+            "range": "± 942279",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SCTP/renege-largest/4096",
+            "value": 5439221,
+            "range": "± 1349833",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SCTP/orphan-looks/16384",
+            "value": 36263508,
+            "range": "± 2017299",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SCTP/renege-largest/16384",
+            "value": 28836151,
+            "range": "± 4947155",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SCTP/sack-pattern/repeat-2000-x1000",
+            "value": 566886,
+            "range": "± 56688",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SCTP/sack-pattern/repeat-8000-x1000",
+            "value": 2080776,
+            "range": "± 433747",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SCTP/sack-pattern/top-down-2000-x1000",
+            "value": 690325,
+            "range": "± 77603",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SCTP/sack-pattern/top-down-8000-x1000",
+            "value": 2667382,
+            "range": "± 344694",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SCTP/forward-tsn-streams/1000-x1000",
+            "value": 1141333,
+            "range": "± 196727",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SCTP/forward-tsn-streams/4000-x1000",
+            "value": 10436404,
+            "range": "± 1608424",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SCTP/reconfig-performed-with-held/1024-x256",
+            "value": 320970,
+            "range": "± 17783",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SCTP/reconfig-performed-with-held/4096-x256",
+            "value": 779341,
+            "range": "± 103589",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SCTP/reconfig-data-past-requests/64x4000-1024",
+            "value": 1472060,
+            "range": "± 175911",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SCTP/reconfig-data-past-requests/64x4000-4096",
+            "value": 3596941,
+            "range": "± 354074",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SCTP/recv-gap-blocks/middle-4096",
+            "value": 251350,
+            "range": "± 34116",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SCTP/recv-gap-blocks/middle-16384",
+            "value": 1068767,
+            "range": "± 227416",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SCTP/recv-gap-blocks/alternate-4096",
+            "value": 3842070,
+            "range": "± 770835",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SCTP/recv-gap-blocks/alternate-16384",
+            "value": 19032828,
+            "range": "± 4551220",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SCTP/sack-duplicate-tsns/1000-x300",
+            "value": 27,
+            "range": "± 3",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SCTP/sack-duplicate-tsns/4000-x300",
+            "value": 28,
+            "range": "± 4",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SCTP/sack-overlapping-blocks/1000-x300",
+            "value": 3440,
+            "range": "± 490",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SCTP/sack-overlapping-blocks/4000-x300",
+            "value": 3552,
+            "range": "± 726",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SCTP/reconfig-every-stream-kept/4000-x1",
+            "value": 7134008,
+            "range": "± 1289156",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SCTP/reconfig-every-stream-kept/4000-x60",
+            "value": 5029809,
+            "range": "± 1231966",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SCTP/reconfig-every-stream-answers/8-x200",
+            "value": 262688,
+            "range": "± 96169",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SCTP/reconfig-every-stream-answers/4000-x200",
+            "value": 7216823,
+            "range": "± 1751479",
             "unit": "ns/iter"
           }
         ]
