@@ -78,8 +78,11 @@ jobs:
       # first test module (173 files measured empty, 182 more cut short).
       - name: Generate coverage data
         id: grcov
+        env:
+          RAYON_NUM_THREADS: "2"
         run: |
           grcov . \
+              --threads 2 \
               --binary-path ./target/debug/ \
               --source-dir . \
               --output-type lcov \

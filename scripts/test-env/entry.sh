@@ -27,6 +27,30 @@ finish() {
 }
 trap finish EXIT
 
+# Under a rootless Docker daemon (e.g. self-hosted denext-linux-x64-docker), `ip netns exec`
+# fails with `mount of /sys failed: Operation not permitted` because iproute2 remounts sysfs
+# inside a new mount namespace. `nsenter --net` enters the network namespace without touching
+# /sys, so wrap `ip netns exec` transparently whenever the kernel blocks the sysfs remount.
+REAL_IP=$(command -v ip)
+if [ "$REAL_IP" != "/usr/local/bin/ip" ]; then
+  if "$REAL_IP" netns add __probe 2>/dev/null; then
+    if ! "$REAL_IP" netns exec __probe true 2>/dev/null; then
+      cat > /usr/local/bin/ip <<EOF
+#!/usr/bin/env bash
+if [ "\${1:-}" = "netns" ] && [ "\${2:-}" = "exec" ] && [ \$# -ge 4 ]; then
+  ns="\$3"
+  shift 3
+  exec nsenter --net="/run/netns/\$ns" -- "\$@"
+fi
+exec "$REAL_IP" "\$@"
+EOF
+      chmod +x /usr/local/bin/ip
+      log "ip netns exec wrapper installed (nsenter --net fallback for rootless Docker)"
+    fi
+    "$REAL_IP" netns del __probe 2>/dev/null || true
+  fi
+fi
+
 log "topology"
 "$HERE/topology.sh" up || { echo "topology failed"; exit 1; }
 "$HERE/topology.sh" show > "$A/topology.txt" 2>&1

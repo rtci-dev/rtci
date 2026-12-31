@@ -680,6 +680,22 @@ jobs:
         if: runner.environment == 'github-hosted'
         with:
           key: ${{ steps.toolchain.outputs.version }}-${{ matrix.profile }}
+      - name: Install portable NASM (Windows self-hosted)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          if (-not (Get-Command nasm -ErrorAction SilentlyContinue)) {
+            $ver = "2.16.03"
+            $zip = Join-Path $env:RUNNER_TEMP "nasm-$ver-win64.zip"
+            $dst = Join-Path $env:RUNNER_TEMP "nasm"
+            Invoke-WebRequest -Uri "https://www.nasm.us/pub/nasm/releasebuilds/$ver/win64/nasm-$ver-win64.zip" -OutFile $zip
+            Expand-Archive -Path $zip -DestinationPath $dst -Force
+            $bin = Join-Path $dst "nasm-$ver"
+            Add-Content -Path $env:GITHUB_PATH -Value $bin
+            & (Join-Path $bin "nasm.exe") -v
+          } else {
+            nasm -v
+          }
       - name: No SRTP key is left in a dead stack frame
         run: |
           rustc --version
