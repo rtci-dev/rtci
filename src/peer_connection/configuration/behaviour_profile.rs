@@ -2199,6 +2199,11 @@ pub(crate) static NOT_GOVERNED: &[NotGoverned] = &[
         note: "100 ms in every profile, libwebrtc's kDefaultRtt (modules/video_coding/nack_requester.cc @ a222406d, line 36), the time between two requests for one packet until a round trip is measured (UpdateRtt, lines 201-204). RFC 4588 6.3 bases that time on the observed round trip and gives no value before one is observed",
     },
     NotGoverned {
+        setting: "DefaultInterceptorOptions::require_negotiated_congestion_feedback",
+        class: NotGovernedClass::Same,
+        note: "true in every profile: when no bound local stream negotiated congestion feedback (ack ccfb, transport-cc, or goog-remb) and no explicit bitrate bound (b=AS/b=TIAS, TMMBR, REMB, circuit breaker) is active, the pacer passes outbound media straight through without dropping frames at GCC's initial rate and availableOutgoingBitrate stays omitted from candidate-pair stats",
+    },
+    NotGoverned {
         setting: "DefaultInterceptorOptions::rtcp_random",
         class: NotGovernedClass::Input,
         note: "an injected random source for the RTCP sessions (report interval variation, RFC 3550 6.3.1; early feedback dither, RFC 4585 3.5.2; SSRC and CNAME), for runs a seeded provider makes repeatable; `None` (rand) in every profile",

@@ -162,6 +162,10 @@ pub struct DefaultMediaChainOptions {
     pub gcc_ecn_reaction: EcnReaction,
     /// Congestion controller options.
     pub cc_unnegotiated_tmmbr: bool,
+    /// Whether congestion control and pacing stay bypassed until a local stream negotiates
+    /// congestion control feedback (`ack ccfb`, `transport-cc`, `goog-remb`) or an explicit
+    /// bitrate bound is active.
+    pub require_negotiated_congestion_feedback: bool,
     /// Whether bandwidth probing is enabled.
     pub cc_bandwidth_probing: bool,
     /// After-drop probe behavior.
@@ -286,6 +290,7 @@ impl SessionFactory {
         let cc_builder = CongestionControlBuilder::new(estimator)
             .with_circuit_breaker(cb_handle.clone())
             .with_unnegotiated_tmmbr(opt.cc_unnegotiated_tmmbr)
+            .with_require_negotiated_feedback(opt.require_negotiated_congestion_feedback)
             .with_bandwidth_probing(opt.cc_bandwidth_probing)
             .with_after_drop_probe(opt.cc_probe_after_drop)
             .with_recovery_probing(opt.cc_recovery_probing)
@@ -328,6 +333,7 @@ impl SessionFactory {
             .with_queue_overflow(opt.pacer_queue_overflow)
             .with_backlog(opt.pacer_backlog)
             .with_audio_in_share(opt.pacer_audio_in_share)
+            .with_require_negotiated_feedback(opt.require_negotiated_congestion_feedback)
             .build();
         let twcc_receiver = opt.has_twcc_receiver.then(|| {
             TwccReceiverBuilder::new()

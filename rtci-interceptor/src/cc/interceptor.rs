@@ -1,7 +1,9 @@
 //! Records what left, ingests what the remote said about it, and drives an estimator.
 
 use super::estimator::{BandwidthEstimator, EstimatorStats};
-use super::feedback::{CongestionFeedbackFormat, negotiated_congestion_feedback};
+use super::feedback::{
+    CongestionFeedbackFormat, negotiated_congestion_feedback, stream_negotiated_congestion_feedback,
+};
 use super::probe::{
     AfterDropProbe, PROBE_RESULT_TIMEOUT, ProbeController, ProbePacket, ProbeUnsent,
     burst_estimate, probe_estimate,
@@ -167,6 +169,7 @@ pub struct CongestionControlBuilder<E: BandwidthEstimator> {
     prune_horizon: Duration,
     circuit_breaker: Option<CircuitBreakerHandle>,
     unnegotiated_tmmbr: bool,
+    require_negotiated_feedback: bool,
     bandwidth_probing: bool,
     after_drop_probe: AfterDropProbe,
     recovery_probing: bool,
@@ -183,6 +186,7 @@ impl<E: BandwidthEstimator> CongestionControlBuilder<E> {
             prune_horizon: DEFAULT_PRUNE_HORIZON,
             circuit_breaker: None,
             unnegotiated_tmmbr: false,
+            require_negotiated_feedback: false,
             bandwidth_probing: false,
             after_drop_probe: AfterDropProbe::default(),
             recovery_probing: false,
@@ -249,6 +253,18 @@ impl<E: BandwidthEstimator> CongestionControlBuilder<E> {
     /// answered with a TMMBN.
     pub fn with_unnegotiated_tmmbr(mut self, honoured: bool) -> Self {
         self.unnegotiated_tmmbr = honoured;
+        self
+    }
+
+    /// Whether congestion control stays inactive (no Receiver Report fallback, no target
+    /// bitrate announcements / `availableOutgoingBitrate`, no bandwidth probing) until at
+    /// least one bound local stream has negotiated congestion control feedback (`ack ccfb`,
+    /// `transport-cc`, or `goog-remb`) or an explicit external bitrate bound is active.
+    ///
+    /// Off by default on [`CongestionControlBuilder::new`] for standalone chains; on by
+    /// default in `DefaultInterceptorOptions`.
+    pub fn with_require_negotiated_feedback(mut self, required: bool) -> Self {
+        self.require_negotiated_feedback = required;
         self
     }
 
@@ -393,6 +409,8 @@ impl<E: BandwidthEstimator> CongestionControlBuilder<E> {
             per_packet_feedback: false,
             applied_max: None,
             unnegotiated_tmmbr: self.unnegotiated_tmmbr,
+            require_negotiated_feedback: self.require_negotiated_feedback,
+            negotiated_feedback_ssrcs: BTreeSet::new(),
             circuit_breaker: self.circuit_breaker,
             shared: handle.shared.clone(),
             read_queue: VecDeque::new(),
@@ -626,6 +644,11 @@ pub struct CongestionControlInterceptor<E: BandwidthEstimator> {
     applied_max: Option<Option<f64>>,
     /// Whether a TMMBR limits a stream that did not negotiate `ccm tmmbr`.
     unnegotiated_tmmbr: bool,
+    /// [`CongestionControlBuilder::with_require_negotiated_feedback`].
+    require_negotiated_feedback: bool,
+    /// Bound local media SSRCs that negotiated congestion control feedback (`ack ccfb`,
+    /// `transport-cc`, or `goog-remb`).
+    negotiated_feedback_ssrcs: BTreeSet<u32>,
     /// Whether the compound packet being read asks for a TMMBN.
     tmmbn_owed: bool,
     /// The local SSRCs the TMMBRs of the compound packet being read named: each sends the
@@ -1160,6 +1183,7 @@ impl<E: BandwidthEstimator> CongestionControlInterceptor<E> {
             };
         if let Some(reports) = reports
             && !self.per_packet_feedback
+            && self.congestion_control_active()
         {
             for report in reports {
                 if self.streams.contains_key(&report.ssrc) {
@@ -1401,7 +1425,7 @@ impl<E: BandwidthEstimator> CongestionControlInterceptor<E> {
     /// Asks for the next probe cluster when one is due: the request leaves on the read leg,
     /// towards the pacer and the NACK responder.
     fn poll_probe(&mut self, now: Instant) {
-        if self.probing.is_none() {
+        if self.probing.is_none() || !self.congestion_control_active() {
             return;
         }
         // A cluster that no packet left for by the time its result is given up: nothing in
@@ -1467,7 +1491,7 @@ impl<E: BandwidthEstimator> CongestionControlInterceptor<E> {
     /// Tells the RTCP session wire-ward the estimate, when it has moved by a twentieth since
     /// it was last told ([`CongestionControlBuilder::with_send_rate_told_to_rtcp`]).
     fn tell_rtcp(&mut self, now: Instant) {
-        if !self.send_rate_told_to_rtcp {
+        if !self.send_rate_told_to_rtcp || !self.congestion_control_active() {
             return;
         }
         let target = self.estimator.target_bitrate();
@@ -1492,8 +1516,26 @@ impl<E: BandwidthEstimator> CongestionControlInterceptor<E> {
         }))
     }
 
+    #[inline]
+    fn has_active_external_bounds(&self) -> bool {
+        self.remb.is_some()
+            || !self.tmmbr.is_empty()
+            || self.last_breaker.is_some()
+            || self.applied_max.flatten().is_some()
+    }
+
+    #[inline]
+    fn congestion_control_active(&self) -> bool {
+        !self.require_negotiated_feedback
+            || !self.negotiated_feedback_ssrcs.is_empty()
+            || self.has_active_external_bounds()
+    }
+
     /// Publish the estimate, and return the attribute to announce when it moved.
     fn publish(&mut self) -> Option<Attribute> {
+        if !self.congestion_control_active() {
+            return None;
+        }
         let target = self.estimator.target_bitrate();
         let stats = self.estimator.stats();
         if self.last_target != Some(target) || self.last_published_stats != Some(stats) {
@@ -1664,7 +1706,7 @@ impl<E: BandwidthEstimator> CongestionControlInterceptor<E> {
                     && let Some(ssrc) = crate::rtcp_wire::parse_ssrc(sub.body)
                 {
                     self.tmmbr_owner_seen(now, ssrc);
-                    if !self.per_packet_feedback {
+                    if !self.per_packet_feedback && self.congestion_control_active() {
                         crate::rtcp_wire::for_each_report_block(sub, |report| {
                             if self.streams.contains_key(&report.ssrc) {
                                 let mut fraction_lost = f64::from(report.fraction_lost) / 256.0;
@@ -2115,6 +2157,11 @@ impl<E: BandwidthEstimator> Interceptor for CongestionControlInterceptor<E> {
                 },
             );
         }
+        if stream_negotiated_congestion_feedback(info) {
+            self.negotiated_feedback_ssrcs.insert(info.ssrc);
+        } else {
+            self.negotiated_feedback_ssrcs.remove(&info.ssrc);
+        }
         if !self.local_ssrcs.contains(&info.ssrc) {
             self.local_ssrcs.push(info.ssrc);
         }
@@ -2122,6 +2169,7 @@ impl<E: BandwidthEstimator> Interceptor for CongestionControlInterceptor<E> {
 
     fn unbind_local_stream(&mut self, info: &StreamInfo) {
         self.last_local_stream = None;
+        self.negotiated_feedback_ssrcs.remove(&info.ssrc);
         for ssrc in flow_ssrcs(info) {
             self.streams.remove(&ssrc);
             self.ecn_counters.remove(&ssrc);
