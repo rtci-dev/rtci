@@ -29,10 +29,10 @@ jobs:
         include:
           - arch: amd64
             platform: linux/amd64
-            runner: [self-hosted, denext-linux-x64-docker]
+            runner: ubuntu-latest
           - arch: arm64
             platform: linux/arm64
-            runner: [self-hosted, denext-linux-x64-docker]
+            runner: ubuntu-24.04-arm
     steps:
       - name: Checkout repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -77,7 +77,7 @@ jobs:
   docker-merge:
     name: Publish multi-arch manifest
     needs: docker-build
-    runs-on: [self-hosted, denext-linux-x64-docker]
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - name: Download image digests
@@ -159,9 +159,9 @@ jobs:
       matrix:
         include:
           - arch: x86_64
-            runner: [self-hosted, denext-linux-x64]
+            runner: ubuntu-latest
           - arch: aarch64
-            runner: [self-hosted, denext-linux-arm64]
+            runner: ubuntu-24.04-arm
     steps:
       - name: Checkout repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
