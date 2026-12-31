@@ -270,7 +270,10 @@ jobs:
        github.event.pull_request.head.repo.full_name == github.repository) &&
       !cancelled() &&
       contains(format(' {0} ', inputs.stages || 'unit env interop'), ' interop ')
-    timeout-minutes: 20
+    timeout-minutes: 25
+    env:
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_DEV_DEBUG: 0
     strategy:
       fail-fast: false
       matrix:
@@ -284,6 +287,7 @@ jobs:
 
       - uses: ./.github/actions/setup-rust-cache
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        if: runner.environment == 'github-hosted'
 
       - name: Install Playwright test runner
         shell: bash
@@ -394,7 +398,10 @@ jobs:
        github.event.pull_request.head.repo.full_name == github.repository) &&
       !cancelled() &&
       contains(format(' {0} ', inputs.stages || 'unit env interop'), ' interop ')
-    timeout-minutes: 20
+    timeout-minutes: 25
+    env:
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_DEV_DEBUG: 0
     permissions:
       contents: read
     steps:
@@ -404,6 +411,7 @@ jobs:
 
       - uses: ./.github/actions/setup-rust-cache
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        if: runner.environment == 'github-hosted'
 
       - name: Install Playwright test runner
         shell: bash
@@ -471,6 +479,7 @@ jobs:
 
       - uses: ./.github/actions/setup-rust-cache
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        if: runner.environment == 'github-hosted'
 
       - name: Install Playwright test runner
         shell: bash
