@@ -42,6 +42,11 @@ if [ "\${1:-}" = "netns" ] && [ "\${2:-}" = "exec" ] && [ \$# -ge 4 ]; then
   shift 3
   exec nsenter --net="/run/netns/\$ns" -- "\$@"
 fi
+if { [ "\${1:-}" = "-n" ] || [ "\${1:-}" = "-netns" ]; } && [ \$# -ge 3 ]; then
+  ns="\$2"
+  shift 2
+  exec nsenter --net="/run/netns/\$ns" -- "$REAL_IP" "\$@"
+fi
 exec "$REAL_IP" "\$@"
 EOF
       chmod +x /usr/local/bin/ip
