@@ -39,7 +39,7 @@ jobs:
       contents: read
       packages: read
     env:
-      IMAGE_REPO: ghcr.io/brainwires/rtc-testenv
+      IMAGE_REPO: ghcr.io/rtci-dev/rtc-testenv
       RTC_TESTENV_ARTIFACTS: target/cc-eval
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0

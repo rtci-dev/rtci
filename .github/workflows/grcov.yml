@@ -52,54 +52,27 @@ jobs:
           toolchain: ${{ matrix.toolchain }}
           components: llvm-tools-preview
 
-      - name: Install grcov
+      - name: Install cargo-llvm-cov
         uses: taiki-e/install-action@75a7c0f87bd666af3cdb75c5b9e9d03ab6044e6f # v2.90.6
         with:
-          tool: grcov
+          tool: cargo-llvm-cov
 
-      - name: Test
-        run: cargo test --workspace --no-fail-fast --no-default-features --features ${{ matrix.crypto.features }}
+      # Use cargo-llvm-cov (llvm-profdata + llvm-cov export) instead of grcov so LCOV
+      # generation streams cleanly within the 3.5 GB self-hosted container without loading
+      # every debug binary in the 31-crate workspace into memory at once.
+      - name: Test & generate coverage data
+        run: |
+          cargo llvm-cov --workspace --no-fail-fast \
+            --no-default-features --features ${{ matrix.crypto.features }} \
+            --lcov --output-path lcov.info \
+            --ignore-filename-regex '(_test\.rs|/tests/)'
         env:
           CARGO_INCREMENTAL: "0"
-          RUSTFLAGS: "-Cinstrument-coverage"
-          LLVM_PROFILE_FILE: "cargo-test-%p-%m.profraw"
 
       - name: Disk left after the build
         if: always()
         run: df -h
 
-      # Test code is left out of the figures, and only test code: the test files (`*_test.rs`,
-      # which the code's `#[cfg(test)] mod x_test;` lines include, and the integration tests
-      # under `tests/`) by `--ignore`, and the inline test modules at the end of a file
-      # (`mod tests {`, `mod test {`, `mod <name>_tests {` ...) from their first line to the
-      # closing brace in column 0 (rustfmt puts it there). An `--excl-start` needs its
-      # `--excl-stop`: grcov excludes from a start to the end of the file when no stop
-      # follows, which is what a bare `#[cfg(test)]` start did to everything after a file's
-      # first test module (173 files measured empty, 182 more cut short).
-      - name: Generate coverage data
-        id: grcov
-        env:
-          RAYON_NUM_THREADS: "2"
-        run: |
-          grcov . \
-              --threads 2 \
-              --binary-path ./target/debug/ \
-              --source-dir . \
-              --output-type lcov \
-              --output-path lcov.info \
-              --branch \
-              --ignore='/**' \
-              --ignore='C:/**' \
-              --ignore='../**' \
-              --ignore='**/*_test.rs' \
-              --ignore='**/tests/**' \
-              --ignore-not-existing \
-              --excl-line "#\\[derive\\(" \
-              --excl-br-line "#\\[derive\\(" \
-              --excl-start "^(pub(\\(crate\\))? )?mod [a-z0-9_]*tests? \\{" \
-              --excl-stop "^\\}" \
-              --excl-br-start "^(pub(\\(crate\\))? )?mod [a-z0-9_]*tests? \\{" \
-              --excl-br-stop "^\\}"
       - name: Upload coverage as artifact
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:

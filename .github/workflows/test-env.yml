@@ -76,8 +76,11 @@ jobs:
             echo "$IMAGE is already published"
             exit 0
           fi
-          docker build -t "$IMAGE" -f scripts/test-env/Dockerfile scripts/test-env
-          docker push -q "$IMAGE"
+          docker build \
+            --provenance=false --sbom=false \
+            --label org.opencontainers.image.source="https://github.com/rtci-dev/rtci" \
+            -t "$IMAGE" -f scripts/test-env/Dockerfile scripts/test-env
+          docker push "$IMAGE"
 
   # The workspace's tests (`cargo test --workspace`), in four parts: every part builds the whole
   # test set, part 1 runs the library, binary and doc tests and the layer crate, parts 2-4 share
@@ -235,7 +238,7 @@ jobs:
        github.event.pull_request.head.repo.full_name == github.repository) &&
       !cancelled() &&
       contains(format(' {0} ', inputs.stages || 'unit env interop'), ' interop ')
-    timeout-minutes: 60
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
