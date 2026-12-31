@@ -90,6 +90,7 @@ jobs:
             "$GITHUB_WORKSPACE" "$GITHUB_WORKSPACE" > .cargo/config.toml
           cat .cargo/config.toml
       # GitHub's runners only (the cache buys our runners nothing).
+      - uses: ./.github/actions/setup-rust-cache
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         if: runner.environment == 'github-hosted'
         with:

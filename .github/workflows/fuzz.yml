@@ -161,6 +161,7 @@ jobs:
       # The fuzz crate's target directory (its own workspace), one key per crate: every shard
       # of a crate builds the same binaries. Saved on a push to master only, so the cache holds
       # one copy per crate and pull requests restore master's.
+      - uses: ./.github/actions/setup-rust-cache
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         if: runner.environment == 'github-hosted'
         with:

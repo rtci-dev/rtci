@@ -113,6 +113,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           toolchain: stable
+      - uses: ./.github/actions/setup-rust-cache
       - name: Build
         run: cargo build --verbose
       - name: Compile the workspace's tests (Windows)
@@ -153,6 +154,7 @@ jobs:
       CARGO_PROFILE_TEST_DEBUG: 0
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: ./.github/actions/setup-rust-cache
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         if: runner.environment == 'github-hosted'
         with:
@@ -267,6 +269,7 @@ jobs:
       # workspace build takes 1m25s to 1m42s with or without a restored cache (runs 46016680112
       # to 46081695449), a hit downloads 324 MB (~45 s) and each new key uploads 341 MB (2 to
       # 3.5 min). A GitHub-hosted job restores (~17 s) and saves (~2.5 min) as before.
+      - uses: ./.github/actions/setup-rust-cache
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         if: runner.environment == 'github-hosted'
       # On GitHub's macOS image the multicast route leads to an interface that cannot carry it:
@@ -363,6 +366,8 @@ jobs:
         run: python3 scripts/test_check_vector_registry.py && python3 scripts/check-vector-registry.py --check
       - name: Actions pinned, self-hosted runners kept from fork pull requests
         run: python3 scripts/check-workflow-pins.py
+      - name: Optional LAN sccache setup script unit tests
+        run: python3 -I .github/scripts/test_setup_sccache.py
       - name: Clause audit counts agree with the tables (COUNTS.md and README's figures up to date)
         run: python3 scripts/test_audit_count.py && python3 scripts/audit-count.py --check
       - name: Old crate names stay out (the rename to rtci, docs/rename.md)
@@ -420,6 +425,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           toolchain: stable
+      - uses: ./.github/actions/setup-rust-cache
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         if: runner.environment == 'github-hosted'
       - name: Check the workspace with the feature
@@ -461,6 +467,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           toolchain: stable
+      - uses: ./.github/actions/setup-rust-cache
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         if: runner.environment == 'github-hosted'
       - name: The signer against RFC 6979 A.2.5 / A.2.6, ring and aws-lc-rs
@@ -512,6 +519,7 @@ jobs:
         with:
           toolchain: stable
       # GitHub's runners only, as in test_platforms (the cache buys our runners nothing).
+      - uses: ./.github/actions/setup-rust-cache
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         if: runner.environment == 'github-hosted'
       - name: libvpx and libdav1d for the run-time-loaded backends
@@ -577,6 +585,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           toolchain: stable
+      - uses: ./.github/actions/setup-rust-cache
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         if: runner.environment == 'github-hosted'
       - name: libvpx of this image
@@ -607,6 +616,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           toolchain: stable
+      - uses: ./.github/actions/setup-rust-cache
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         if: runner.environment == 'github-hosted'
       - name: Check the workspace with the feature
@@ -676,6 +686,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           toolchain: ${{ steps.toolchain.outputs.version }}
+      - uses: ./.github/actions/setup-rust-cache
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         if: runner.environment == 'github-hosted'
         with:
@@ -782,6 +793,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           toolchain: stable
+      - uses: ./.github/actions/setup-rust-cache
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         if: runner.environment == 'github-hosted'
         with:
@@ -847,6 +859,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           toolchain: stable
+      - uses: ./.github/actions/setup-rust-cache
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         if: runner.environment == 'github-hosted'
       - name: Test provider configuration
@@ -874,6 +887,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           toolchain: stable
+      - uses: ./.github/actions/setup-rust-cache
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         if: runner.environment == 'github-hosted'
       - name: Test downstream-style provider
@@ -934,6 +948,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           toolchain: stable
+      - uses: ./.github/actions/setup-rust-cache
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         if: runner.environment == 'github-hosted'
         with:
@@ -974,6 +989,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           toolchain: stable
+      - uses: ./.github/actions/setup-rust-cache
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         if: runner.environment == 'github-hosted'
       # Crates that forward provider features must build on their own, not only as part of the
@@ -1058,6 +1074,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           toolchain: stable
+      - uses: ./.github/actions/setup-rust-cache
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         if: runner.environment == 'github-hosted'
       # rtci-shared has no intra-workspace dependency; rtci-crypto's only one is rtci-shared (its
@@ -1111,6 +1128,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           toolchain: ${{ steps.msrv.outputs.version }}
+      - uses: ./.github/actions/setup-rust-cache
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         if: runner.environment == 'github-hosted'
       - name: System headers for optional audio-io, camera, Linux screen capture, and FIPS features
@@ -1145,6 +1163,7 @@ jobs:
       CARGO_INCREMENTAL: 0
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: ./.github/actions/setup-rust-cache
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         if: runner.environment == 'github-hosted'
         with:
@@ -1182,6 +1201,7 @@ jobs:
         with:
           toolchain: stable
           components: clippy, rustfmt
+      - uses: ./.github/actions/setup-rust-cache
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         if: runner.environment == 'github-hosted'
       - name: System headers for optional audio-io, camera, Linux screen capture, and FIPS features
@@ -1224,6 +1244,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           toolchain: stable
+      - uses: ./.github/actions/setup-rust-cache
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         if: runner.environment == 'github-hosted'
       - uses: taiki-e/install-action@75a7c0f87bd666af3cdb75c5b9e9d03ab6044e6f # v2.90.6
@@ -1271,6 +1292,9 @@ jobs:
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           toolchain: stable
+      - uses: ./.github/actions/setup-rust-cache
+        with:
+          sccache: 'false'
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         if: runner.environment == 'github-hosted'
       - name: Install FIPS build toolchain (cmake, ninja, go, perl)

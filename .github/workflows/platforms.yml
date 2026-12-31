@@ -60,6 +60,7 @@ jobs:
         with:
           toolchain: stable
           targets: wasm32-unknown-unknown, wasm32-wasip1, x86_64-unknown-freebsd, aarch64-linux-android
+      - uses: ./.github/actions/setup-rust-cache
       - uses: taiki-e/install-action@75a7c0f87bd666af3cdb75c5b9e9d03ab6044e6f # v2.90.6
         with:
           tool: wasmtime
@@ -106,6 +107,7 @@ jobs:
         with:
           toolchain: stable
           targets: ${{ matrix.targets }}
+      - uses: ./.github/actions/setup-rust-cache
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         if: runner.environment == 'github-hosted'
       - name: ${{ matrix.name }}
