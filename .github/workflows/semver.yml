@@ -3,8 +3,21 @@ name: SemVer Check
 on:
   push:
     branches: [ master, v0.20.x, v0.21.x, v1.x ]
+    paths:
+      - '**.rs'
+      - '**/Cargo.toml'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - '.github/workflows/semver.yml'
   pull_request:
     branches: [ master, v0.20.x, v0.21.x, v1.x ]
+    paths:
+      - '**.rs'
+      - '**/Cargo.toml'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - '.github/workflows/semver.yml'
+  workflow_dispatch:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -56,7 +69,9 @@ jobs:
 
       - name: Install cargo-semver-checks
         if: steps.baseline.outputs.tag != ''
-        run: cargo install cargo-semver-checks --locked
+        uses: taiki-e/install-action@75a7c0f87bd666af3cdb75c5b9e9d03ab6044e6f # v2.90.6
+        with:
+          tool: cargo-semver-checks
 
       # Only the publishable crates that the baseline release also has are compared: a crate
       # new since the release has nothing to be compared with.

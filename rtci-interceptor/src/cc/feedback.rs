@@ -34,6 +34,17 @@ pub fn negotiated_congestion_feedback(info: &StreamInfo) -> Option<CongestionFee
     }
 }
 
+/// Whether a stream negotiated any congestion control feedback mechanism: RFC 8888 (`ack ccfb`),
+/// transport-wide congestion control (`transport-cc` + its header extension), or REMB
+/// (`goog-remb`).
+pub fn stream_negotiated_congestion_feedback(info: &StreamInfo) -> bool {
+    negotiated_congestion_feedback(info).is_some()
+        || info
+            .rtcp_feedback
+            .iter()
+            .any(|feedback| feedback.typ == crate::gcc::remb::GOOG_REMB)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

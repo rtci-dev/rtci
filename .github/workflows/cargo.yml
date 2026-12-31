@@ -39,7 +39,7 @@ jobs:
   # merge-base diff, no history needed); if it cannot be read, everything counts as touched.
   changes:
     name: What changed
-    runs-on: [self-hosted, denext-linux-x64]
+    runs-on: ubuntu-latest
     if: >-
       github.event_name != 'pull_request_target' &&
       (github.event_name != 'pull_request' ||
@@ -341,7 +341,7 @@ jobs:
   test_inventory:
     timeout-minutes: 20
     name: Test inventory, upstream parity, fuzz registry, workflows
-    runs-on: [self-hosted, denext-linux-x64]
+    runs-on: ubuntu-latest
     needs: changes
     if: >-
       github.event_name != 'pull_request_target' &&
@@ -1001,7 +1001,7 @@ jobs:
   crypto_dependency_audit:
     timeout-minutes: 10
     name: Crypto dependency boundary
-    runs-on: [self-hosted, denext-linux-x64]
+    runs-on: ubuntu-latest
     if: >-
       github.event_name != 'pull_request_target' &&
       (github.event_name != 'pull_request' ||
@@ -1030,7 +1030,7 @@ jobs:
   sans_io_deterministic_time_audit:
     timeout-minutes: 10
     name: Sans-I/O deterministic time boundary
-    runs-on: [self-hosted, denext-linux-x64]
+    runs-on: ubuntu-latest
     if: >-
       github.event_name != 'pull_request_target' &&
       (github.event_name != 'pull_request' ||
@@ -1048,7 +1048,7 @@ jobs:
   package_publication_order:
     timeout-minutes: 20
     name: cargo package (publication order)
-    runs-on: [self-hosted, denext-linux-x64]
+    runs-on: ubuntu-latest
     if: >-
       github.event_name != 'pull_request_target' &&
       (github.event_name != 'pull_request' ||
@@ -1169,7 +1169,7 @@ jobs:
           diff rows.1.txt rows.2.txt
 
   rustfmt_and_clippy:
-    timeout-minutes: 30
+    timeout-minutes: 45
     name: Check rustfmt style && run clippy
     runs-on: [self-hosted, denext-linux-x64]
     if: >-

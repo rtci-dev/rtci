@@ -37,7 +37,7 @@ jobs:
   # macOS build and the macOS suite run on every pull request.
   changes:
     name: What changed (macOS)
-    runs-on: [self-hosted, denext-linux-x64]
+    runs-on: ubuntu-latest
     if: >-
       github.event_name != 'pull_request_target' &&
       (github.event_name != 'pull_request' ||

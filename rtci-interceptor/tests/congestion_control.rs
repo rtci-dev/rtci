@@ -633,3 +633,142 @@ fn a_receiver_reports_loss_counts_as_feedback_without_per_packet_feedback() {
     assert!(handle.has_feedback());
     assert_eq!(1, handle.feedback_reports());
 }
+
+/// When `with_require_negotiated_feedback(true)` is set (as in `DefaultInterceptorOptions`),
+/// a local stream with no negotiated congestion feedback (`ack ccfb`, `transport-cc`,
+/// `goog-remb`) passes straight through the pacer without dropping frames at GCC's initial
+/// 300 kb/s rate and emits no `TargetBitrateChanged` (so `availableOutgoingBitrate` stays
+/// absent even after plain RTCP Receiver Reports arrive). Once a stream with negotiated
+/// feedback is bound, pacing and target announcements activate normally.
+#[test]
+fn unnegotiated_feedback_bypasses_pacer_and_suppresses_target_announcements() {
+    use rtci_interceptor::{Gcc, PacerQueueOverflow};
+    use rtcp::receiver_report::ReceiverReport;
+    use rtcp::reception_report::ReceptionReport;
+
+    let epoch = Instant::now();
+    let (controller, handle) = CongestionControlBuilder::new(Gcc::default())
+        .with_bandwidth_probing(false)
+        .with_require_negotiated_feedback(true)
+        .build_with_handle();
+    let mut chain = Registry::new()
+        .with(Slot::from(14_000), DeliverRtcp::new())
+        .with(Slot::CongestionControl, controller)
+        .with(Slot::TwccSender, TwccSenderBuilder::new().build())
+        .with(
+            Slot::Pacer,
+            PacerBuilder::new()
+                .with_target_bitrate(300_000.0)
+                .with_queue_overflow(PacerQueueOverflow::Drop)
+                .with_require_negotiated_feedback(true)
+                .build(),
+        )
+        .build();
+
+    let unnegotiated = StreamInfo {
+        ssrc: SSRC,
+        mime_type: "video/VP8".to_string(),
+        clock_rate: 90_000,
+        ..Default::default()
+    };
+    chain.bind_local_stream(&unnegotiated);
+
+    // Send 800 x 1112B packets over 2s (~3.5 Mb/s, well above GCC's 300 kb/s start).
+    let mut sent_immediately = 0usize;
+    let mut announced_targets = Vec::new();
+    for i in 0..800u16 {
+        let now = epoch + Duration::from_micros(u64::from(i) * 2_500);
+        let pkt = rtp::Packet {
+            header: rtp::header::Header {
+                version: 2,
+                payload_type: 96,
+                sequence_number: i,
+                timestamp: u32::from(i) * 3000,
+                ssrc: SSRC,
+                ..Default::default()
+            },
+            payload: bytes::Bytes::from(vec![0u8; 1100]),
+        };
+        chain
+            .handle_write(TaggedPacket {
+                now,
+                transport: TransportContext::default(),
+                message: AttributedPacket::new(Packet::Rtp(pkt)),
+            })
+            .expect("write");
+        while let Some(out) = chain.poll_write() {
+            if matches!(out.message.packet, Packet::Rtp(_)) {
+                sent_immediately += 1;
+            }
+        }
+        // Feed a plain RTCP Receiver Report halfway through and at the end.
+        if i == 400 || i == 799 {
+            let rr = ReceiverReport {
+                ssrc: 0x1111,
+                reports: vec![ReceptionReport {
+                    ssrc: SSRC,
+                    fraction_lost: 0,
+                    last_sequence_number: u32::from(i),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            };
+            chain
+                .handle_read(TaggedPacket {
+                    now,
+                    transport: TransportContext::default(),
+                    message: AttributedPacket::new(Packet::Rtcp(vec![Box::new(rr)])),
+                })
+                .expect("read");
+            while let Some(r) = chain.poll_read() {
+                if let Some(Attribute::TargetBitrateChanged { bits_per_second }) =
+                    r.message.get(&Attribute::TargetBitrateChanged {
+                        bits_per_second: 0.0,
+                    })
+                {
+                    announced_targets.push(*bits_per_second);
+                }
+            }
+        }
+    }
+
+    assert_eq!(sent_immediately, 800, "all packets must leave unpaced");
+    assert!(
+        announced_targets.is_empty(),
+        "no TargetBitrateChanged without negotiated congestion feedback, got {announced_targets:?}"
+    );
+    assert!(!handle.has_feedback());
+
+    // Binding a stream with negotiated TWCC activates target announcements on the next read.
+    chain.bind_local_stream(&stream());
+    let rr = ReceiverReport {
+        ssrc: 0x1111,
+        reports: vec![ReceptionReport {
+            ssrc: SSRC,
+            fraction_lost: 0,
+            last_sequence_number: 800,
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    chain
+        .handle_read(TaggedPacket {
+            now: epoch + Duration::from_secs(3),
+            transport: TransportContext::default(),
+            message: AttributedPacket::new(Packet::Rtcp(vec![Box::new(rr)])),
+        })
+        .expect("read");
+    while let Some(r) = chain.poll_read() {
+        if let Some(Attribute::TargetBitrateChanged { bits_per_second }) =
+            r.message.get(&Attribute::TargetBitrateChanged {
+                bits_per_second: 0.0,
+            })
+        {
+            announced_targets.push(*bits_per_second);
+        }
+    }
+    assert!(
+        !announced_targets.is_empty(),
+        "negotiated feedback stream must activate TargetBitrateChanged announcements"
+    );
+}

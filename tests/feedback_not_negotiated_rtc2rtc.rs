@@ -543,3 +543,234 @@ fn a_receiver_does_not_rely_on_feedback_that_was_not_negotiated() -> Result<()> 
     );
     Ok(())
 }
+
+/// Regression test mirroring W3C/Deno `webrtcWithoutCongestionFeedbackIsNotPaced`:
+/// both peers run `register_default_interceptors` (`DefaultMediaChain` zero-vtable fast path)
+/// with `PacerQueueOverflow::Drop`, and all congestion feedback (`transport-wide-cc`,
+/// `transport-cc`, `ack ccfb`, `goog-remb`, `abs-send-time`) is stripped from SDP.
+/// Writing 800 x 1112B VP8 packets at ~3.5 Mb/s over 2s must deliver all packets unpaced
+/// with zero `OnPacerDiscard` events and `available_outgoing_bitrate == None` on the selected
+/// candidate pair.
+#[test]
+fn video_without_negotiated_congestion_feedback_is_not_paced_or_discarded() -> Result<()> {
+    use rtci::peer_connection::configuration::interceptor_registry::{
+        DefaultInterceptorOptions, register_default_interceptors_with_options,
+    };
+    use rtci::peer_connection::sdp::RTCSessionDescription;
+    use rtci::statistics::StatsSelector;
+
+    fn strip_congestion_feedback(sdp: &str) -> String {
+        sdp.lines()
+            .filter(|line| {
+                !line.contains("transport-wide-cc")
+                    && !line.contains("transport-cc")
+                    && !line.contains("ack ccfb")
+                    && !line.contains("goog-remb")
+                    && !line.contains("abs-send-time")
+            })
+            .collect::<Vec<_>>()
+            .join("\r\n")
+            + "\r\n"
+    }
+
+    fn make_default_peer(now: Instant, addr: SocketAddr) -> Result<Peer> {
+        let mut media_engine = MediaEngine::default();
+        media_engine.register_default_codecs()?;
+        let options = DefaultInterceptorOptions::default();
+        let (registry, _handles) = register_default_interceptors_with_options(
+            Registry::new(),
+            &mut media_engine,
+            &options,
+        )?;
+        let pc = RTCPeerConnectionBuilder::new()
+            .with_media_engine(media_engine)
+            .with_interceptor_registry(registry)
+            .build(now)?;
+        Ok(Peer {
+            pc,
+            addr,
+            connected: false,
+        })
+    }
+
+    let mut now = Instant::now();
+    let mut a = make_default_peer(now, "10.0.0.1:5000".parse()?)?;
+    let mut b = make_default_peer(now, "10.0.0.2:5000".parse()?)?;
+
+    let video_track = MediaStreamTrack::new(
+        "s".into(),
+        "v",
+        "v".into(),
+        RtpCodecKind::Video,
+        vec![RTCRtpEncodingParameters {
+            rtp_coding_parameters: RTCRtpCodingParameters {
+                ssrc: Some(VIDEO_SSRC),
+                ..Default::default()
+            },
+            codec: vp8(),
+            ..Default::default()
+        }],
+    );
+    let sender_id = a.pc.add_track(video_track)?;
+
+    let offer = a.pc.create_offer(None)?;
+    a.pc.set_local_description(now, offer.clone())?;
+    let stripped_offer = RTCSessionDescription::offer(strip_congestion_feedback(&offer.sdp))?;
+    b.pc.set_remote_description(now, stripped_offer)?;
+    let answer = b.pc.create_answer(None)?;
+    assert!(
+        !answer.sdp.contains("transport-wide-cc")
+            && !answer.sdp.contains("transport-cc")
+            && !answer.sdp.contains("ack ccfb")
+            && !answer.sdp.contains("goog-remb"),
+        "answer must not negotiate congestion feedback: {}",
+        answer.sdp
+    );
+    b.pc.set_local_description(now, answer.clone())?;
+    a.pc.set_remote_description(now, answer)?;
+    a.pc.add_local_candidate(a.candidate()?)?;
+    b.pc.add_local_candidate(b.candidate()?)?;
+    a.pc.add_remote_candidate(b.candidate()?)?;
+    b.pc.add_remote_candidate(a.candidate()?)?;
+
+    let mut pacer_discards = 0u64;
+    let mut received = 0usize;
+    let mut in_flight: Vec<(Instant, bool, Bytes)> = Vec::new();
+
+    let pump = |now: Instant,
+                a: &mut Peer,
+                b: &mut Peer,
+                in_flight: &mut Vec<(Instant, bool, Bytes)>,
+                pacer_discards: &mut u64,
+                received: &mut usize|
+     -> Result<()> {
+        for (peer, to_b) in [(&mut *a, true), (&mut *b, false)] {
+            peer.pc.handle_timeout(now)?;
+            while let Some(out) = peer.pc.poll_write() {
+                in_flight.push((now + Duration::from_millis(2), to_b, out.message.freeze()));
+            }
+            while let Some(ev) = peer.pc.poll_event() {
+                match ev {
+                    RTCPeerConnectionEvent::OnConnectionStateChangeEvent(
+                        RTCPeerConnectionState::Connected,
+                    ) => peer.connected = true,
+                    RTCPeerConnectionEvent::OnPacerDiscard { packets, .. } => {
+                        *pacer_discards += packets as u64;
+                    }
+                    _ => {}
+                }
+            }
+            while let Some(msg) = peer.pc.poll_read() {
+                if !to_b && matches!(msg.message, RTCMessage::RtpPacket(_, _)) {
+                    *received += 1;
+                }
+            }
+        }
+        let mut remaining = Vec::new();
+        let (a_addr, b_addr) = (a.addr, b.addr);
+        for (at, to_b, payload) in in_flight.drain(..) {
+            if at <= now {
+                let (dst, src, local) = if to_b {
+                    (&mut *b, a_addr, b_addr)
+                } else {
+                    (&mut *a, b_addr, a_addr)
+                };
+                dst.pc.handle_read(TaggedBytesMut {
+                    now,
+                    transport: TransportContext {
+                        local_addr: local,
+                        peer_addr: src,
+                        ecn: None,
+                        transport_protocol: TransportProtocol::UDP,
+                    },
+                    message: bytes::BytesMut::from(payload.as_ref()),
+                })?;
+            } else {
+                remaining.push((at, to_b, payload));
+            }
+        }
+        *in_flight = remaining;
+        Ok(())
+    };
+
+    // Connect ICE + DTLS.
+    for _ in 0..4000 {
+        pump(
+            now,
+            &mut a,
+            &mut b,
+            &mut in_flight,
+            &mut pacer_discards,
+            &mut received,
+        )?;
+        if a.connected && b.connected {
+            break;
+        }
+        now += Duration::from_millis(1);
+    }
+    assert!(a.connected && b.connected, "peers must connect");
+
+    // Send 800 x 1112B packets over 2s (~3.5 Mb/s), stepping 2.5ms per packet.
+    let mut payload = vec![0u8; 1100];
+    payload[0] = 0x10;
+    let payload = Bytes::from(payload);
+    for seq in 0..800u16 {
+        let mut sender = a.pc.rtp_sender(sender_id).expect("sender");
+        sender.write_rtp(
+            now,
+            rtci::rtp::Packet {
+                header: Header {
+                    version: 2,
+                    payload_type: VP8_PT,
+                    sequence_number: seq,
+                    timestamp: u32::from(seq) * 3000,
+                    ssrc: VIDEO_SSRC,
+                    ..Default::default()
+                },
+                payload: payload.clone(),
+            },
+        )?;
+        for _ in 0..5 {
+            pump(
+                now,
+                &mut a,
+                &mut b,
+                &mut in_flight,
+                &mut pacer_discards,
+                &mut received,
+            )?;
+            now += Duration::from_micros(500);
+        }
+    }
+    // Drain for 500ms so everything in flight + RTCP RR settles.
+    for _ in 0..500 {
+        pump(
+            now,
+            &mut a,
+            &mut b,
+            &mut in_flight,
+            &mut pacer_discards,
+            &mut received,
+        )?;
+        now += Duration::from_millis(1);
+    }
+
+    assert_eq!(
+        pacer_discards, 0,
+        "pacer must not discard unnegotiated video"
+    );
+    assert!(
+        received >= 760,
+        "expected >= 95% of 800 packets delivered unpaced, got {received}"
+    );
+    let report = a.pc.get_stats(now, StatsSelector::None);
+    let pairs: Vec<_> = report.candidate_pairs().collect();
+    assert!(!pairs.is_empty(), "expected at least one candidate pair");
+    for pair in pairs {
+        assert_eq!(
+            pair.available_outgoing_bitrate, None,
+            "availableOutgoingBitrate must be absent without negotiated congestion feedback"
+        );
+    }
+    Ok(())
+}

@@ -406,6 +406,13 @@ pub struct DefaultInterceptorOptions {
     /// honoured. See
     /// [`CongestionControlBuilder::with_unnegotiated_tmmbr`](interceptor::CongestionControlBuilder::with_unnegotiated_tmmbr).
     pub unnegotiated_tmmbr: bool,
+    /// Whether congestion control and pacing stay bypassed until at least one bound local
+    /// stream has negotiated congestion control feedback (`ack ccfb`, `transport-cc`, or
+    /// `goog-remb`) or an explicit bitrate bound (`b=AS`/`b=TIAS`, TMMBR, REMB, circuit
+    /// breaker) is active. `true` by default: when a peer strips all congestion feedback
+    /// from SDP, media is sent unpaced without dropping frames at GCC's initial rate and
+    /// `availableOutgoingBitrate` is omitted from candidate-pair stats.
+    pub require_negotiated_congestion_feedback: bool,
     /// Whether the pacer lets a packet inside its budget leave as it is written (`true`, the
     /// default) or holds every packet for its next timeout. See
     /// [`PacerBuilder::with_immediate_release`](interceptor::PacerBuilder::with_immediate_release).
@@ -782,6 +789,10 @@ impl std::fmt::Debug for DefaultInterceptorOptions {
         f.debug_struct("DefaultInterceptorOptions")
             .field("congestion_feedback", &self.congestion_feedback)
             .field("unnegotiated_tmmbr", &self.unnegotiated_tmmbr)
+            .field(
+                "require_negotiated_congestion_feedback",
+                &self.require_negotiated_congestion_feedback,
+            )
             .field("pacer_immediate_release", &self.pacer_immediate_release)
             .field("pacer_queue_overflow", &self.pacer_queue_overflow)
             .field("pacer_backlog", &self.pacer_backlog)
@@ -902,6 +913,7 @@ impl DefaultInterceptorOptions {
         Self {
             congestion_feedback: CongestionFeedback::default(),
             unnegotiated_tmmbr: false,
+            require_negotiated_congestion_feedback: true,
             pacer_immediate_release: true,
             pacer_queue_overflow: interceptor::PacerQueueOverflow::default(),
             pacer_backlog: interceptor::PacerBacklog::default(),
@@ -1164,6 +1176,8 @@ fn matches_rfc_base_default_chain_options(options: &DefaultInterceptorOptions) -
         && options.wall_clock.is_none()
         && options.congestion_feedback == d.congestion_feedback
         && options.unnegotiated_tmmbr == d.unnegotiated_tmmbr
+        && options.require_negotiated_congestion_feedback
+            == d.require_negotiated_congestion_feedback
         && options.pacer_immediate_release == d.pacer_immediate_release
         && options.pacer_queue_overflow == d.pacer_queue_overflow
         && options.pacer_backlog == d.pacer_backlog
@@ -1232,6 +1246,7 @@ fn build_default_media_chain_options(
             gcc_delay_estimator: opts.gcc_delay_estimator,
             gcc_ecn_reaction: opts.gcc_ecn_reaction,
             cc_unnegotiated_tmmbr: opts.unnegotiated_tmmbr,
+            require_negotiated_congestion_feedback: opts.require_negotiated_congestion_feedback,
             cc_bandwidth_probing: opts.bandwidth_probing,
             cc_probe_after_drop: opts.probe_after_drop,
             cc_recovery_probing: opts.recovery_probing,
@@ -1366,6 +1381,7 @@ fn register_default_interceptors_inner(
     let congestion_control_builder = {
         let transports = transports.clone();
         let unnegotiated_tmmbr = options.unnegotiated_tmmbr;
+        let require_negotiated_congestion_feedback = options.require_negotiated_congestion_feedback;
         let bandwidth_probing = options.bandwidth_probing;
         let probe_after_drop = options.probe_after_drop;
         let recovery_probing = options.recovery_probing;
@@ -1389,6 +1405,7 @@ fn register_default_interceptors_inner(
             let builder = CongestionControlBuilder::new(estimator)
                 .with_circuit_breaker(transports.breaker_for(session))
                 .with_unnegotiated_tmmbr(unnegotiated_tmmbr)
+                .with_require_negotiated_feedback(require_negotiated_congestion_feedback)
                 .with_bandwidth_probing(bandwidth_probing)
                 .with_after_drop_probe(probe_after_drop)
                 .with_recovery_probing(recovery_probing)
@@ -1406,6 +1423,7 @@ fn register_default_interceptors_inner(
     let pacer_queue_overflow = options.pacer_queue_overflow;
     let pacer_backlog = options.pacer_backlog;
     let pacer_audio_in_share = options.pacer_audio_in_share;
+    let pacer_require_negotiated_feedback = options.require_negotiated_congestion_feedback;
     let registry = registry
         .with_per_rtp_session_lazy(Slot::CongestionControl, true, {
             let transports = transports.clone();
@@ -1439,6 +1457,7 @@ fn register_default_interceptors_inner(
                     .with_queue_overflow(pacer_queue_overflow)
                     .with_backlog(pacer_backlog)
                     .with_audio_in_share(pacer_audio_in_share)
+                    .with_require_negotiated_feedback(pacer_require_negotiated_feedback)
                     .build()
             })
             .with_idle_until_called(true)

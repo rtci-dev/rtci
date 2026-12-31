@@ -109,6 +109,7 @@ pub struct PacerBuilder {
     backlog: Backlog,
     immediate_release: bool,
     audio_in_share: bool,
+    require_negotiated_feedback: bool,
 }
 
 impl Default for PacerBuilder {
@@ -122,6 +123,7 @@ impl Default for PacerBuilder {
             backlog: Backlog::default(),
             immediate_release: true,
             audio_in_share: true,
+            require_negotiated_feedback: false,
         }
     }
 }
@@ -212,6 +214,18 @@ impl PacerBuilder {
         self
     }
 
+    /// Whether the pacer passes outbound media straight through (unpaced, without queuing or
+    /// dropping) when bound local streams have negotiated no congestion control feedback
+    /// (`ack ccfb`, `transport-cc`, or `goog-remb`) and no explicit target bitrate has been
+    /// announced (e.g. from `b=AS`/`b=TIAS`, TMMBR, REMB, or circuit breaker).
+    ///
+    /// Off by default on [`PacerBuilder::new`] for standalone chains; on by default in
+    /// `DefaultInterceptorOptions`.
+    pub fn with_require_negotiated_feedback(mut self, required: bool) -> Self {
+        self.require_negotiated_feedback = required;
+        self
+    }
+
     /// Build the interceptor.
     pub fn build(self) -> PacerInterceptor {
         let bucket = match self.burst_bits {
@@ -224,6 +238,7 @@ impl PacerBuilder {
         pacer.queue_overflow = self.queue_overflow;
         pacer.backlog = self.backlog;
         pacer.audio_in_share = self.audio_in_share;
+        pacer.require_negotiated_feedback = self.require_negotiated_feedback;
         pacer
     }
 }
@@ -531,6 +546,15 @@ pub struct PacerInterceptor {
     repaired_by: Vec<(u32, u32)>,
     /// Whether audio takes part in the share by priority ([`PacerBuilder::with_audio_in_share`]).
     audio_in_share: bool,
+    /// [`PacerBuilder::with_require_negotiated_feedback`].
+    require_negotiated_feedback: bool,
+    /// All bound local media SSRCs (audio and video).
+    bound_streams: BTreeSet<u32>,
+    /// Bound local media SSRCs that negotiated congestion control feedback.
+    feedback_streams: BTreeSet<u32>,
+    /// Whether an explicit target bitrate announcement has ever arrived (e.g. from `b=AS`,
+    /// `b=TIAS`, TMMBR, REMB, circuit breaker, or congestion control feedback).
+    explicit_target_received: bool,
     /// Audio packets above their stream's share, waiting for their turn (see the order of
     /// service, 1), oldest first. Not in `queue`, `queued_bits` or the pause: what a source
     /// above its share writes is the source's to bring down, and audio is never flushed.
@@ -603,6 +627,10 @@ impl PacerInterceptor {
             flexfec_flows: BTreeSet::new(),
             repaired_by: Vec::new(),
             audio_in_share: true,
+            require_negotiated_feedback: false,
+            bound_streams: BTreeSet::new(),
+            feedback_streams: BTreeSet::new(),
+            explicit_target_received: false,
             held_audio: VecDeque::new(),
             priorities: Vec::new(),
             flows: Vec::new(),
@@ -1965,6 +1993,7 @@ impl Protocol<TaggedPacket, TaggedPacket, ()> for PacerInterceptor {
                 bits_per_second: 0.0,
             })
         {
+            self.explicit_target_received = true;
             match self.raised_from.as_mut() {
                 // Raised to drain the queue: the new target is what it comes back to.
                 Some(target) => *target = *bits_per_second,
@@ -2076,6 +2105,7 @@ impl PacerInterceptor {
         bits_per_second: f64,
         minimum_bps: Option<f64>,
     ) -> (f64, Option<PacerPause>) {
+        self.explicit_target_received = true;
         match self.raised_from.as_mut() {
             Some(target) => *target = bits_per_second,
             None => self.pacer.set_target_bitrate(bits_per_second),
@@ -2095,6 +2125,16 @@ impl PacerInterceptor {
         }
     }
 
+    /// Whether outbound media should bypass pacing because bound local streams negotiated no
+    /// congestion control feedback and no explicit bitrate target has been announced.
+    #[inline]
+    fn bypassing_unnegotiated(&self) -> bool {
+        self.require_negotiated_feedback
+            && !self.explicit_target_received
+            && !self.bound_streams.is_empty()
+            && self.feedback_streams.is_empty()
+    }
+
     /// Direct fast path for a steady-state outbound non-padding RTP packet with empty attributes.
     ///
     /// Returns `true` if the packet was immediately released within budget (skipping all queue
@@ -2105,6 +2145,16 @@ impl PacerInterceptor {
         rtp: &rtp::Packet,
         wire_len: usize,
     ) -> bool {
+        if self.bypassing_unnegotiated()
+            && self.queue.is_empty()
+            && self.held_audio.is_empty()
+            && self.padding.is_empty()
+            && self.not_sending.is_empty()
+            && self.ceased.is_empty()
+            && !(rtp.header.padding && rtp.payload.is_empty())
+        {
+            return true;
+        }
         if !self.immediate_release
             || !self.queue.is_empty()
             || !self.held_audio.is_empty()
@@ -2159,6 +2209,14 @@ impl PacerInterceptor {
         // never left.
         if matches!(&msg.message.packet, Packet::Rtp(rtp) if self.ceased.contains(&rtp.header.ssrc))
         {
+            self.released.push_back(msg);
+            return Ok(not_sending);
+        }
+
+        // No bound local stream negotiated congestion control feedback (and no explicit
+        // bitrate bound has been announced): pass media straight through without pacing or
+        // dropping frames at an unmeasured default rate.
+        if self.bypassing_unnegotiated() && !Self::is_padding(&msg) {
             self.released.push_back(msg);
             return Ok(not_sending);
         }
@@ -2466,6 +2524,12 @@ impl Interceptor for PacerInterceptor {
     /// Audio streams (and their repair flows) are not queued behind others. The repair flows of
     /// the other streams are remembered: a discard on one asks for no key frame.
     fn bind_local_stream(&mut self, info: &StreamInfo) {
+        self.bound_streams.insert(info.ssrc);
+        if crate::cc::feedback::stream_negotiated_congestion_feedback(info) {
+            self.feedback_streams.insert(info.ssrc);
+        } else {
+            self.feedback_streams.remove(&info.ssrc);
+        }
         if info.mime_type.to_ascii_lowercase().starts_with("audio/") {
             self.audio.extend(crate::twcc::flow_ssrcs(info));
             // One flow with its stream in the share by priority.
@@ -2559,6 +2623,8 @@ impl Interceptor for PacerInterceptor {
             self.released = released;
         }
         self.cached_next_index = None;
+        self.bound_streams.remove(&info.ssrc);
+        self.feedback_streams.remove(&info.ssrc);
         self.video.remove(&info.ssrc);
         for ssrc in crate::twcc::flow_ssrcs(info) {
             self.audio.remove(&ssrc);
