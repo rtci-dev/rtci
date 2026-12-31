@@ -44,7 +44,7 @@ env:
 jobs:
   template:
     name: Starter template (generate, check, smoke)
-    runs-on: [self-hosted, denext-linux-x64]
+    runs-on: ubuntu-latest
     # Self-hosted only for a push or a same-repository pull request; never for
     # pull_request_target.
     if: >-

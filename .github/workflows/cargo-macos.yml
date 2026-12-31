@@ -110,10 +110,14 @@ jobs:
        github.event.pull_request.head.repo.full_name == github.repository) &&
       (needs.changes.outputs.gate == 'true' || needs.changes.outputs.rust == 'true') &&
       !cancelled()
-    runs-on: [self-hosted, denext-macos-arm64]
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: ./.github/actions/setup-rust-cache
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        if: runner.environment == 'github-hosted'
+        with:
+          shared-key: build-macos
       - name: Build
         run: cargo build --verbose
 
