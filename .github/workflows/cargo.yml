@@ -135,9 +135,9 @@ jobs:
       matrix:
         include:
           - os: ubuntu-latest
-            runner: [self-hosted, denext-linux-x64]
+            runner: ubuntu-latest
           - os: windows-latest
-            runner: [self-hosted, denext-windows-x64]
+            runner: windows-latest
     runs-on: ${{ matrix.runner }}
     env:
       CARGO_INCREMENTAL: 0
@@ -149,6 +149,10 @@ jobs:
         with:
           toolchain: stable
       - uses: ./.github/actions/setup-rust-cache
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        if: runner.environment == 'github-hosted'
+        with:
+          shared-key: build-${{ matrix.os }}
       - name: Build
         run: cargo build --verbose
       - name: Compile the workspace's tests (Windows)
@@ -448,7 +452,7 @@ jobs:
   chrome_defaults:
     timeout-minutes: 30
     name: Feature chrome-defaults (check, profile tests)
-    runs-on: [self-hosted, denext-linux-x64]
+    runs-on: ubuntu-latest
     needs: [changes]
     if: >-
       github.event_name != 'pull_request_target' &&
@@ -492,7 +496,7 @@ jobs:
   ecdsa_rfc6979:
     timeout-minutes: 30
     name: Feature ecdsa-rfc6979 (RFC 6979 vectors, both providers, without the feature)
-    runs-on: [self-hosted, denext-linux-x64]
+    runs-on: ubuntu-latest
     needs: [changes]
     if: >-
       github.event_name != 'pull_request_target' &&
@@ -541,7 +545,7 @@ jobs:
   # busy; a fork's pull request runs `video_codecs_fork`.
   video_codecs:
     name: rtci-video, every feature (codecs, isolation, system-library backends)
-    runs-on: [self-hosted, denext-linux-x64]
+    runs-on: ubuntu-latest
     # Self-hosted only for a push or a same-repository pull request; never for
     # pull_request_target.
     needs: [changes]
@@ -609,7 +613,7 @@ jobs:
   # by name. GitHub-hosted only, so a fork's pull request runs it as it is.
   libvpx_releases:
     name: rtci-video libvpx backend (${{ matrix.os }})
-    runs-on: [self-hosted, denext-linux-x64]
+    runs-on: ${{ matrix.os }}
     needs: [changes]
     if: >-
       github.event_name != 'pull_request_target' &&
@@ -647,7 +651,7 @@ jobs:
   performance_defaults:
     timeout-minutes: 30
     name: Feature performance-defaults (check, profile tests)
-    runs-on: [self-hosted, denext-linux-x64]
+    runs-on: ubuntu-latest
     needs: [changes]
     if: >-
       github.event_name != 'pull_request_target' &&
@@ -701,14 +705,14 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: 'ubuntu-latest', runner: [self-hosted, denext-linux-x64], toolchain: 'rust-version', profile: 'unoptimised' }
-          - { os: 'ubuntu-latest', runner: [self-hosted, denext-linux-x64], toolchain: 'rust-version', profile: 'optimised' }
-          - { os: 'ubuntu-latest', runner: [self-hosted, denext-linux-x64], toolchain: 'stable', profile: 'unoptimised' }
-          - { os: 'ubuntu-latest', runner: [self-hosted, denext-linux-x64], toolchain: 'stable', profile: 'optimised' }
+          - { os: 'ubuntu-latest', runner: ubuntu-latest, toolchain: 'rust-version', profile: 'unoptimised' }
+          - { os: 'ubuntu-latest', runner: ubuntu-latest, toolchain: 'rust-version', profile: 'optimised' }
+          - { os: 'ubuntu-latest', runner: ubuntu-latest, toolchain: 'stable', profile: 'unoptimised' }
+          - { os: 'ubuntu-latest', runner: ubuntu-latest, toolchain: 'stable', profile: 'optimised' }
           # Windows: the stack is a thread's reservation whose area the test fills and reads
           # while the thread is parked (rtci-srtp/tests/owned_stack_windows; must-4).
-          - { os: 'windows-latest', runner: [self-hosted, denext-windows-x64], toolchain: 'stable', profile: 'unoptimised' }
-          - { os: 'windows-latest', runner: [self-hosted, denext-windows-x64], toolchain: 'stable', profile: 'optimised' }
+          - { os: 'windows-latest', runner: windows-latest, toolchain: 'stable', profile: 'unoptimised' }
+          - { os: 'windows-latest', runner: windows-latest, toolchain: 'stable', profile: 'optimised' }
     runs-on: ${{ matrix.runner }}
     env:
       CARGO_INCREMENTAL: 0
@@ -878,7 +882,7 @@ jobs:
   rtci_crypto_provider_matrix:
     timeout-minutes: 20
     name: rtci-crypto (${{ matrix.name }})
-    runs-on: [self-hosted, denext-linux-x64]
+    runs-on: ubuntu-latest
     needs: [changes]
     if: >-
       github.event_name != 'pull_request_target' &&
@@ -920,7 +924,7 @@ jobs:
   rtci_crypto_custom_provider:
     timeout-minutes: 40
     name: rtci-crypto (no built-in, custom provider)
-    runs-on: [self-hosted, denext-linux-x64]
+    runs-on: ubuntu-latest
     needs: [changes]
     if: >-
       github.event_name != 'pull_request_target' &&
@@ -961,7 +965,7 @@ jobs:
     # 75: on 0.6.0 the both-provider leg took 35-37 min; slow hosted runners pushed it past 45.
     timeout-minutes: 75
     name: Workspace (${{ matrix.name }})
-    runs-on: [self-hosted, denext-linux-x64]
+    runs-on: ${{ matrix.runner }}
     needs: [changes]
     if: >-
       github.event_name != 'pull_request_target' &&
@@ -985,15 +989,18 @@ jobs:
       matrix:
         include:
           - name: default
+            runner: [self-hosted, denext-linux-x64]
             args: ""
             test: false
           - name: aws-lc-rs only
+            runner: ubuntu-latest
             args: --no-default-features --features crypto-aws-lc-rs
             test: true
           # Both backends in one graph. This was a `compile_error!` before G3; it is now the
           # regression guard for Cargo feature additivity, since feature unification can enable
           # both from unrelated dependencies.
           - name: ring + aws-lc-rs
+            runner: ubuntu-latest
             args: --features crypto-ring,crypto-aws-lc-rs
             test: true
     steps:
@@ -1028,7 +1035,7 @@ jobs:
   standalone_crate_checks:
     timeout-minutes: 20
     name: Standalone crates (${{ matrix.backend }})
-    runs-on: [self-hosted, denext-linux-x64]
+    runs-on: ubuntu-latest
     needs: [changes]
     if: >-
       github.event_name != 'pull_request_target' &&
@@ -1168,7 +1175,7 @@ jobs:
   msrv:
     timeout-minutes: 30
     name: MSRV (rust-version, all features)
-    runs-on: [self-hosted, denext-linux-x64]
+    runs-on: ubuntu-latest
     needs: [changes]
     if: >-
       github.event_name != 'pull_request_target' &&
@@ -1249,7 +1256,7 @@ jobs:
   rustfmt_and_clippy:
     timeout-minutes: 45
     name: Check rustfmt style && run clippy
-    runs-on: [self-hosted, denext-linux-x64]
+    runs-on: ubuntu-latest
     needs: [changes]
     if: >-
       github.event_name != 'pull_request_target' &&
@@ -1292,7 +1299,7 @@ jobs:
   c_api:
     timeout-minutes: 25
     name: C API (rtci-c, header drift, CMake, C11 & C++17 examples)
-    runs-on: [self-hosted, denext-linux-x64]
+    runs-on: ubuntu-latest
     needs: [changes]
     if: >-
       github.event_name != 'pull_request_target' &&
@@ -1342,7 +1349,7 @@ jobs:
   fips_aws_lc:
     timeout-minutes: 30
     name: FIPS 140-3 (crypto-aws-lc-fips)
-    runs-on: [self-hosted, denext-linux-x64]
+    runs-on: ubuntu-latest
     needs: [changes]
     if: >-
       github.event_name != 'pull_request_target' &&

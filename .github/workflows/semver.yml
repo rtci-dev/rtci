@@ -30,7 +30,7 @@ jobs:
   semver:
     timeout-minutes: 60
     name: Check SemVer
-    runs-on: [self-hosted, denext-linux-x64]
+    runs-on: ubuntu-latest
     if: >-
       github.event_name != 'pull_request_target' &&
       (github.event_name != 'pull_request' ||
